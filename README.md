@@ -18,6 +18,7 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 
 - **Declarative typed routes** via `@derive(http.Api)`
 - **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)`
+- **Compile-time DTO validation** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `nested`, `422` JSON responses)
 - **Scalar API Reference** at `/docs` with SRI, CSP, and security headers
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 
@@ -30,6 +31,8 @@ heme/
 ├── src/                         # Core framework (`namespace heme`)
 │   ├── schema.blood             # @derive(Schema) compile-time JSON Schema generator
 │   ├── schema_tests.blood
+│   ├── validate.blood           # @derive(Validate) compile-time DTO validator (422 JSON)
+│   ├── validate_tests.blood
 │   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + SchemaRegistry)
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood

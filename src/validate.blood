@@ -1,0 +1,746 @@
+/// Compile-time declarative struct validation (`@derive(heme.Validate)`).
+///
+/// Mirrors field-level rules (`required`, `non_empty`, `min_len`, `max_len`, `len`,
+/// `min`, `max`, `email`, `url`, `uuid`, `nested`, `msg`) and collects all failing
+/// fields into a structured HTTP `422` [[ValidationError]].
+namespace heme
+
+/// Field-level validation attributes accepted inside `@heme.Validate(...)`.
+pub struct Validate.Attrs {
+    pub required: bool = false
+    pub non_empty: bool = false
+    pub min_len: i64 = -1i64
+    pub max_len: i64 = -1i64
+    pub len: i64 = -1i64
+    pub min: i64 = 0i64
+    pub max: i64 = 0i64
+    pub email: bool = false
+    pub url: bool = false
+    pub uuid: bool = false
+    pub nested: bool = false
+    pub msg: str = ""
+}
+
+/// Validation errors recorded for a single field.
+@derive(std.Json, Eq, Show, Schema)
+pub struct FieldError {
+    pub field: str
+    pub messages: Vec<str>
+}
+
+/// Structured 422 validation error returned by [[validate]] and [[validate_or_422]].
+@derive(std.Json, Eq, Show, Schema)
+pub struct ValidationError {
+    pub message: str = "Validation failed"
+    pub status: u16 = 422u16
+    pub errors: Vec<FieldError> = []
+}
+
+impl http.Status for ValidationError {
+    fn status(_e: Self) -> u16 { 422u16 }
+}
+
+/// Returns all validation messages recorded for `field`, or an empty vector.
+pub fn ValidationError.messages_for(err: ValidationError, field: str) -> Vec<str> {
+    for fe in err.errors {
+        if fe.field == field {
+            return fe.messages.clone()
+        }
+    }
+    []
+}
+
+/// Formats `err` as an `http.Response` (`422 application/json`).
+pub fn ValidationError.to_response(err: ValidationError) -> http.Response {
+    http.Response.json(422u16, err)
+}
+
+/// Declarative validation trait derived via `@derive(heme.Validate)`.
+@deriver(
+    derive_validate,
+    attrs: Validate.Attrs,
+    uses: [
+        heme.internal.StrSpec,
+        heme.internal.IntSpec,
+        heme.internal.val_str,
+        heme.internal.val_opt_str,
+        heme.internal.val_i64,
+        heme.internal.val_u64,
+        heme.internal.val_opt_i64,
+        heme.internal.val_opt_u64,
+        heme.internal.val_opt_bool,
+        heme.internal.val_vec_len,
+        heme.internal.val_child_prefix,
+        heme.internal.vec_len,
+        heme.internal.u8_to_u64,
+        heme.internal.u16_to_u64,
+        heme.internal.u32_to_u64,
+        heme.internal.i8_to_i64,
+        heme.internal.i16_to_i64,
+        heme.internal.i32_to_i64,
+    ],
+)
+pub trait Validate {
+    /// Validates `self_val` under `prefix` and appends any field errors to `errs`.
+    fn validate_into(self_val: Self, prefix: str, mut errs: Vec<FieldError>)
+}
+
+/// Validates `val`, failing with [[ValidationError]] (`422`) when any rule fails.
+pub fn validate<T: Validate>(val: T) fails { ValidationError } {
+    let errs: Vec<FieldError> = []
+    Validate.validate_into<T>(val, "", mut errs)
+    if !errs.is_empty() {
+        fail ValidationError { errors: errs }
+    }
+}
+
+/// Validates `val`, failing with an `http.Answered` JSON `422` response on error.
+pub fn validate_or_422<T: Validate>(val: T) fails { http.Answered } {
+    try {
+        validate(val)?
+    } catch {
+        ValidationError { message, status, errors } => {
+            let payload = ValidationError { message, status, errors }
+            fail http.Answered { answer: payload.to_response() }
+        },
+    }
+}
+
+// ── Runtime validation helpers (called by derived `Validate` impls) ─────────────────────────
+
+priv fn push_field_error(mut errs: Vec<FieldError>, field: str, move message: str) {
+    for i in 0u64..errs.len() {
+        if errs[i].field == field {
+            errs[i].messages.push(move message)
+            return
+        }
+    }
+    errs.push(FieldError { field: field.clone(), messages: [move message] })
+}
+
+pub fn heme.internal.val_child_prefix(prefix: str, field: str) -> str {
+    if prefix.is_empty() { field.clone() } else { "${prefix}.${field}" }
+}
+
+pub fn heme.internal.vec_len<T>(xs: Vec<T>) -> u64 { xs.len() }
+pub fn heme.internal.u8_to_u64(x: u8) -> u64 { x.to_u64() }
+pub fn heme.internal.u16_to_u64(x: u16) -> u64 { x.to_u64() }
+pub fn heme.internal.u32_to_u64(x: u32) -> u64 { x.to_u64() }
+pub fn heme.internal.i8_to_i64(x: i8) -> i64 { x.to_i64() }
+pub fn heme.internal.i16_to_i64(x: i16) -> i64 { x.to_i64() }
+pub fn heme.internal.i32_to_i64(x: i32) -> i64 { x.to_i64() }
+
+priv fn resolve_rule_msg(custom: str, rule: str, fallback: str) -> str {
+    if custom.is_empty() {
+        return fallback.clone()
+    }
+    let has_tagged: bool = false
+    for part in custom.split("|") {
+        if (try part.find(":")) is .Ok(idx) {
+            has_tagged = true
+            let tag = part[..idx].trim()
+            if tag == rule {
+                return part[(idx + 1u64)..].trim()
+            }
+        }
+    }
+    if has_tagged { fallback.clone() } else { custom.clone() }
+}
+
+priv fn is_ascii_whitespace(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn is_valid_email(raw: str) -> bool {
+    if raw.is_empty() { return false }
+    for i in 0u64..raw.len() {
+        if is_ascii_whitespace(raw.byte(i)) { return false }
+    }
+    let at_idx: u64 = match (try raw.find("@")) {
+        .Ok(i) => i,
+        .Err(_) => return false,
+    }
+    if at_idx == 0u64 || at_idx + 1u64 >= raw.len() { return false }
+    let local = raw[..at_idx]
+    let domain = raw[(at_idx + 1u64)..]
+    if domain.contains("@") || domain.starts_with(".") || domain.ends_with(".") {
+        return false
+    }
+    if local.starts_with(".") || local.ends_with(".") {
+        return false
+    }
+    let dot_idx: u64 = match (try domain.find(".")) {
+        .Ok(i) => i,
+        .Err(_) => return false,
+    }
+    dot_idx > 0u64 && dot_idx + 1u64 < domain.len()
+}
+
+priv fn is_valid_url(raw: str) -> bool {
+    let rest: str = if raw.starts_with("https://") {
+        raw[8u64..]
+    } else if raw.starts_with("http://") {
+        raw[7u64..]
+    } else {
+        return false
+    }
+    if rest.is_empty() { return false }
+    for i in 0u64..raw.len() {
+        if is_ascii_whitespace(raw.byte(i)) { return false }
+    }
+    let host_end: u64 = match (try rest.find("/")) {
+        .Ok(i) => i,
+        .Err(_) => rest.len(),
+    }
+    let host = rest[..host_end]
+    !host.is_empty() && !host.starts_with(".") && !host.ends_with(".")
+}
+
+priv fn is_valid_uuid(raw: str) -> bool {
+    if raw.len() != 36u64 { return false }
+    for i in 0u64..36u64 {
+        let b = raw.byte(i)
+        if i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64 {
+            if b != '-' { return false }
+        } else if !is_hex_byte(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// String validation specification passed by derived impls.
+pub struct heme.internal.StrSpec {
+    pub required: bool = false
+    pub non_empty: bool = false
+    pub min_len: i64 = -1i64
+    pub max_len: i64 = -1i64
+    pub exact_len: i64 = -1i64
+    pub email: bool = false
+    pub url: bool = false
+    pub uuid: bool = false
+    pub msg: str = ""
+}
+
+/// Numeric validation specification passed by derived impls.
+@derive(Copy)
+pub struct heme.internal.IntSpec {
+    pub required: bool = false
+    pub has_min: bool = false
+    pub min_v: i64 = 0i64
+    pub has_max: bool = false
+    pub max_v: i64 = 0i64
+}
+
+priv fn check_str_rules(
+    prefix: str,
+    field: str,
+    val: str,
+    spec: heme.internal.StrSpec,
+    mut errs: Vec<FieldError>,
+) {
+    let full = heme.internal.val_child_prefix(prefix, field)
+    let trimmed = val.trim()
+    if spec.required && trimmed.is_empty() {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "required", "${field} is required"))
+        return
+    }
+    if spec.non_empty && trimmed.is_empty() {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "non_empty", "${field} must not be empty"))
+        return
+    }
+    if !spec.required && !spec.non_empty && val.is_empty() {
+        return
+    }
+    let char_len = std.text.char_count(trimmed)
+    if spec.exact_len >= 0i64 && char_len != spec.exact_len.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "len", "${field} must have length ${spec.exact_len}"))
+    }
+    if spec.min_len >= 0i64 && char_len < spec.min_len.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "min_len", "${field} must be at least ${spec.min_len} characters"))
+    }
+    if spec.max_len >= 0i64 && char_len > spec.max_len.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "max_len", "${field} must be at most ${spec.max_len} characters"))
+    }
+    if spec.email && !is_valid_email(trimmed) {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "email", "${field} must be a valid email address"))
+    }
+    if spec.url && !is_valid_url(trimmed) {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "url", "${field} must be a valid URL"))
+    }
+    if spec.uuid && !is_valid_uuid(trimmed) {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "uuid", "${field} must be a valid UUID"))
+    }
+}
+
+pub fn heme.internal.val_str(
+    prefix: str,
+    field: str,
+    val: str,
+    spec: heme.internal.StrSpec,
+    mut errs: Vec<FieldError>,
+) {
+    check_str_rules(prefix, field, val, spec, mut errs)
+}
+
+pub fn heme.internal.val_opt_str(
+    prefix: str,
+    field: str,
+    val: Option<str>,
+    spec: heme.internal.StrSpec,
+    mut errs: Vec<FieldError>,
+) {
+    match val {
+        .None => {
+            if spec.required {
+                let full = heme.internal.val_child_prefix(prefix, field)
+                push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "required", "${field} is required"))
+            }
+        },
+        .Some(inner) => {
+            let eff_spec = heme.internal.StrSpec {
+                non_empty: spec.non_empty || spec.required,
+                required: false,
+                ..spec.clone()
+            }
+            check_str_rules(prefix, field, inner, eff_spec, mut errs)
+        },
+    }
+}
+
+pub fn heme.internal.val_i64(
+    prefix: str,
+    field: str,
+    val: i64,
+    spec: heme.internal.IntSpec,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    let full = heme.internal.val_child_prefix(prefix, field)
+    if spec.has_min && val < spec.min_v {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "min", "${field} must be at least ${spec.min_v}"))
+    }
+    if spec.has_max && val > spec.max_v {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "max", "${field} must be at most ${spec.max_v}"))
+    }
+}
+
+pub fn heme.internal.val_u64(
+    prefix: str,
+    field: str,
+    val: u64,
+    spec: heme.internal.IntSpec,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    let full = heme.internal.val_child_prefix(prefix, field)
+    if spec.has_min && spec.min_v > 0i64 && val < spec.min_v.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "min", "${field} must be at least ${spec.min_v}"))
+    }
+    if spec.has_max && (spec.max_v < 0i64 || val > spec.max_v.to_u64()) {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "max", "${field} must be at most ${spec.max_v}"))
+    }
+}
+
+pub fn heme.internal.val_opt_i64(
+    prefix: str,
+    field: str,
+    val: Option<i64>,
+    spec: heme.internal.IntSpec,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    match val {
+        .None => {
+            if spec.required {
+                let full = heme.internal.val_child_prefix(prefix, field)
+                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+            }
+        },
+        .Some(v) => heme.internal.val_i64(prefix, field, v, spec, msg, mut errs),
+    }
+}
+
+pub fn heme.internal.val_opt_u64(
+    prefix: str,
+    field: str,
+    val: Option<u64>,
+    spec: heme.internal.IntSpec,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    match val {
+        .None => {
+            if spec.required {
+                let full = heme.internal.val_child_prefix(prefix, field)
+                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+            }
+        },
+        .Some(v) => heme.internal.val_u64(prefix, field, v, spec, msg, mut errs),
+    }
+}
+
+pub fn heme.internal.val_opt_bool(
+    prefix: str,
+    field: str,
+    val: Option<bool>,
+    required: bool,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    if required && val is .None {
+        let full = heme.internal.val_child_prefix(prefix, field)
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+    }
+}
+
+pub fn heme.internal.val_vec_len(
+    prefix: str,
+    field: str,
+    count: u64,
+    non_empty: bool,
+    min_len: i64,
+    max_len: i64,
+    exact_len: i64,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    let full = heme.internal.val_child_prefix(prefix, field)
+    if non_empty && count == 0u64 {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "non_empty", "${field} must not be empty"))
+        return
+    }
+    if exact_len >= 0i64 && count != exact_len.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "len", "${field} must have ${exact_len} items"))
+    }
+    if min_len >= 0i64 && count < min_len.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "min_len", "${field} must have at least ${min_len} items"))
+    }
+    if max_len >= 0i64 && count > max_len.to_u64() {
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "max_len", "${field} must have at most ${max_len} items"))
+    }
+}
+
+// ── Compile-time `@derive(heme.Validate)` deriver ───────────────────────────────────────────
+
+priv fn dv_refuse(field: str, move reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason }
+}
+
+priv fn dv_unwrap_option(s: std.meta.Schema, ty: std.meta.Ty) -> (bool, std.meta.Ty) {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
+                (true, args[0u64])
+            } else {
+                (false, ty)
+            }
+        },
+        _ => (false, ty),
+    }
+}
+
+priv fn dv_is_vec(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            (info.path == "std.Vec" || info.name == "Vec") && args.len() == 1u64
+        },
+        _ => false,
+    }
+}
+
+priv fn dv_is_str(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Str => true,
+        std.meta.TyNode.Named { def, .. } => std.meta.def_info(s, def).name == "str",
+        _ => false,
+    }
+}
+
+priv fn dv_i64_lit(mut b: std.meta.Builder, v: i64) -> std.meta.Expr {
+    std.meta.push_expr(mut b, std.meta.ExprNode.LitI64 { value: v })
+}
+
+priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let fields: Vec<std.meta.Field> = match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => fields,
+        _ => fail dv_refuse("", "`Validate` can only be derived on a struct"),
+    }
+
+    let b = std.meta.builder(s)
+    let ty_str_spec = std.meta.declared_use(s, "heme.internal.StrSpec")?
+    let ty_int_spec = std.meta.declared_use(s, "heme.internal.IntSpec")?
+    let fn_val_str = std.meta.declared_use(s, "heme.internal.val_str")?
+    let fn_val_opt_str = std.meta.declared_use(s, "heme.internal.val_opt_str")?
+    let fn_val_i64 = std.meta.declared_use(s, "heme.internal.val_i64")?
+    let fn_val_u64 = std.meta.declared_use(s, "heme.internal.val_u64")?
+    let fn_val_opt_i64 = std.meta.declared_use(s, "heme.internal.val_opt_i64")?
+    let fn_val_opt_u64 = std.meta.declared_use(s, "heme.internal.val_opt_u64")?
+    let fn_val_opt_bool = std.meta.declared_use(s, "heme.internal.val_opt_bool")?
+    let fn_val_vec_len = std.meta.declared_use(s, "heme.internal.val_vec_len")?
+    let fn_child_prefix = std.meta.declared_use(s, "heme.internal.val_child_prefix")?
+    let fn_vec_len = std.meta.declared_use(s, "heme.internal.vec_len")?
+    let fn_u8_to_u64 = std.meta.declared_use(s, "heme.internal.u8_to_u64")?
+    let fn_u16_to_u64 = std.meta.declared_use(s, "heme.internal.u16_to_u64")?
+    let fn_u32_to_u64 = std.meta.declared_use(s, "heme.internal.u32_to_u64")?
+    let fn_i8_to_i64 = std.meta.declared_use(s, "heme.internal.i8_to_i64")?
+    let fn_i16_to_i64 = std.meta.declared_use(s, "heme.internal.i16_to_i64")?
+    let fn_i32_to_i64 = std.meta.declared_use(s, "heme.internal.i32_to_i64")?
+
+    let stmts: Vec<std.meta.Expr> = []
+
+    for f in fields {
+        if f.private {
+            continue
+        }
+        let has_req = std.meta.attr_bool(f.attrs, "required")?
+        let has_non_empty = std.meta.attr_bool(f.attrs, "non_empty")?
+        let has_min_len = std.meta.has_attr(f.attrs, "min_len")?
+        let has_max_len = std.meta.has_attr(f.attrs, "max_len")?
+        let has_exact_len = std.meta.has_attr(f.attrs, "len")?
+        let has_min = std.meta.has_attr(f.attrs, "min")?
+        let has_max = std.meta.has_attr(f.attrs, "max")?
+        let has_email = std.meta.attr_bool(f.attrs, "email")?
+        let has_url = std.meta.attr_bool(f.attrs, "url")?
+        let has_uuid = std.meta.attr_bool(f.attrs, "uuid")?
+        let has_nested = std.meta.attr_bool(f.attrs, "nested")?
+        let custom_msg = std.meta.attr_str(f.attrs, "msg", "")?
+
+        let min_len = std.meta.attr_int(f.attrs, "min_len", -1i64)?
+        let max_len = std.meta.attr_int(f.attrs, "max_len", -1i64)?
+        let exact_len = std.meta.attr_int(f.attrs, "len", -1i64)?
+        let min_v = std.meta.attr_int(f.attrs, "min", 0i64)?
+        let max_v = std.meta.attr_int(f.attrs, "max", 0i64)?
+
+        if has_min_len && min_len < 0i64 {
+            fail dv_refuse(f.name, "`min_len` must be non-negative")
+        }
+        if has_max_len && max_len < 0i64 {
+            fail dv_refuse(f.name, "`max_len` must be non-negative")
+        }
+        if has_exact_len && exact_len < 0i64 {
+            fail dv_refuse(f.name, "`len` must be non-negative")
+        }
+
+        let any_rule = has_req || has_non_empty || has_min_len || has_max_len || has_exact_len
+            || has_min || has_max || has_email || has_url || has_uuid || has_nested
+        if !any_rule {
+            continue
+        }
+
+        let (is_opt, inner_ty) = dv_unwrap_option(s, f.ty)
+        let self_p = std.meta.param(mut b, 0u32)
+        let pfx_p = std.meta.param(mut b, 1u32)
+        let errs_p = std.meta.param(mut b, 2u32)
+        let fld_e = std.meta.field_expr(mut b, self_p, f.name)
+        let fname_e = std.meta.str_lit(mut b, f.name)
+        let msg_e = std.meta.str_lit(mut b, custom_msg)
+
+        if has_nested {
+            if is_opt || dv_is_vec(s, inner_ty) {
+                fail dv_refuse(f.name, "`nested: true` currently supports direct struct fields (not `Option` or `Vec`)")
+            }
+            let child_pfx = std.meta.fn_call(
+                mut b,
+                fn_child_prefix,
+                [std.meta.read_arg(pfx_p), std.meta.read_arg(fname_e)],
+            )
+            stmts.push(std.meta.trait_call_typed(
+                mut b,
+                s.trait_def,
+                "validate_into",
+                [inner_ty],
+                [std.meta.read_arg(fld_e), std.meta.read_arg(child_pfx), std.meta.inout_arg(errs_p)],
+            ))
+            continue
+        }
+
+        if dv_is_str(s, inner_ty) {
+            let callee = if is_opt { fn_val_opt_str } else { fn_val_str }
+            let str_spec_e = std.meta.quote_record(
+                mut b,
+                ty_str_spec,
+                [
+                    std.meta.FieldInit { name: "required", value: std.meta.bool_lit(mut b, has_req) },
+                    std.meta.FieldInit { name: "non_empty", value: std.meta.bool_lit(mut b, has_non_empty) },
+                    std.meta.FieldInit { name: "min_len", value: dv_i64_lit(mut b, min_len) },
+                    std.meta.FieldInit { name: "max_len", value: dv_i64_lit(mut b, max_len) },
+                    std.meta.FieldInit { name: "exact_len", value: dv_i64_lit(mut b, exact_len) },
+                    std.meta.FieldInit { name: "email", value: std.meta.bool_lit(mut b, has_email) },
+                    std.meta.FieldInit { name: "url", value: std.meta.bool_lit(mut b, has_url) },
+                    std.meta.FieldInit { name: "uuid", value: std.meta.bool_lit(mut b, has_uuid) },
+                    std.meta.FieldInit { name: "msg", value: msg_e },
+                ],
+            )
+            stmts.push(std.meta.fn_call(
+                mut b,
+                callee,
+                [
+                    std.meta.read_arg(pfx_p),
+                    std.meta.read_arg(fname_e),
+                    std.meta.read_arg(fld_e),
+                    std.meta.read_arg(str_spec_e),
+                    std.meta.inout_arg(errs_p),
+                ],
+            ))
+            continue
+        }
+
+        if !is_opt && dv_is_vec(s, inner_ty) {
+            let len_call = std.meta.fn_call(mut b, fn_vec_len, [std.meta.read_arg(fld_e)])
+            stmts.push(std.meta.fn_call(
+                mut b,
+                fn_val_vec_len,
+                [
+                    std.meta.read_arg(pfx_p),
+                    std.meta.read_arg(fname_e),
+                    std.meta.read_arg(len_call),
+                    std.meta.read_arg(std.meta.bool_lit(mut b, has_non_empty || has_req)),
+                    std.meta.read_arg(dv_i64_lit(mut b, min_len)),
+                    std.meta.read_arg(dv_i64_lit(mut b, max_len)),
+                    std.meta.read_arg(dv_i64_lit(mut b, exact_len)),
+                    std.meta.read_arg(msg_e),
+                    std.meta.inout_arg(errs_p),
+                ],
+            ))
+            continue
+        }
+
+        match std.meta.ty_node(s, inner_ty) {
+            std.meta.TyNode.Bool => {
+                if !is_opt {
+                    fail dv_refuse(f.name, "validation rules on `bool` are only supported on `Option<bool>` (with `required: true`)")
+                }
+                stmts.push(std.meta.fn_call(
+                    mut b,
+                    fn_val_opt_bool,
+                    [
+                        std.meta.read_arg(pfx_p),
+                        std.meta.read_arg(fname_e),
+                        std.meta.read_arg(fld_e),
+                        std.meta.read_arg(std.meta.bool_lit(mut b, has_req)),
+                        std.meta.read_arg(msg_e),
+                        std.meta.inout_arg(errs_p),
+                    ],
+                ))
+            },
+            std.meta.TyNode.Scalar { kind } => {
+                let int_spec_e = std.meta.quote_record(
+                    mut b,
+                    ty_int_spec,
+                    [
+                        std.meta.FieldInit { name: "required", value: std.meta.bool_lit(mut b, has_req) },
+                        std.meta.FieldInit { name: "has_min", value: std.meta.bool_lit(mut b, has_min) },
+                        std.meta.FieldInit { name: "min_v", value: dv_i64_lit(mut b, min_v) },
+                        std.meta.FieldInit { name: "has_max", value: std.meta.bool_lit(mut b, has_max) },
+                        std.meta.FieldInit { name: "max_v", value: dv_i64_lit(mut b, max_v) },
+                    ],
+                )
+                match kind {
+                    .U64 | .I64 => {
+                        let is_signed = kind is .I64
+                        let callee = if is_opt {
+                            if is_signed { fn_val_opt_i64 } else { fn_val_opt_u64 }
+                        } else {
+                            if is_signed { fn_val_i64 } else { fn_val_u64 }
+                        }
+                        stmts.push(std.meta.fn_call(
+                            mut b,
+                            callee,
+                            [
+                                std.meta.read_arg(pfx_p),
+                                std.meta.read_arg(fname_e),
+                                std.meta.read_arg(fld_e),
+                                std.meta.read_arg(int_spec_e),
+                                std.meta.read_arg(msg_e),
+                                std.meta.inout_arg(errs_p),
+                            ],
+                        ))
+                    },
+                    .U8 | .U16 | .U32 => {
+                        if is_opt {
+                            fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>` and `Option<i64>`")
+                        }
+                        let cast_fn = match kind {
+                            .U8 => fn_u8_to_u64,
+                            .U16 => fn_u16_to_u64,
+                            _ => fn_u32_to_u64,
+                        }
+                        let widened = std.meta.fn_call(mut b, cast_fn, [std.meta.read_arg(fld_e)])
+                        stmts.push(std.meta.fn_call(
+                            mut b,
+                            fn_val_u64,
+                            [
+                                std.meta.read_arg(pfx_p),
+                                std.meta.read_arg(fname_e),
+                                std.meta.read_arg(widened),
+                                std.meta.read_arg(int_spec_e),
+                                std.meta.read_arg(msg_e),
+                                std.meta.inout_arg(errs_p),
+                            ],
+                        ))
+                    },
+                    .I8 | .I16 | .I32 => {
+                        if is_opt {
+                            fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>` and `Option<i64>`")
+                        }
+                        let cast_fn = match kind {
+                            .I8 => fn_i8_to_i64,
+                            .I16 => fn_i16_to_i64,
+                            _ => fn_i32_to_i64,
+                        }
+                        let widened = std.meta.fn_call(mut b, cast_fn, [std.meta.read_arg(fld_e)])
+                        stmts.push(std.meta.fn_call(
+                            mut b,
+                            fn_val_i64,
+                            [
+                                std.meta.read_arg(pfx_p),
+                                std.meta.read_arg(fname_e),
+                                std.meta.read_arg(widened),
+                                std.meta.read_arg(int_spec_e),
+                                std.meta.read_arg(msg_e),
+                                std.meta.inout_arg(errs_p),
+                            ],
+                        ))
+                    },
+                    _ => fail dv_refuse(f.name, "unsupported scalar type in `Validate`"),
+                }
+            },
+            _ => {
+                if is_opt && has_req {
+                    fail dv_refuse(f.name, "`required: true` is supported on `Option<str>`, `Option<u64>`, `Option<i64>`, and `Option<bool>`")
+                }
+                fail dv_refuse(f.name, "unsupported field type for `@heme.Validate` rules")
+            },
+        }
+    }
+
+    let unit_e = std.meta.unit(mut b)
+    let body: std.meta.Expr = if stmts.is_empty() {
+        unit_e
+    } else {
+        std.meta.block_tail(mut b, stmts, unit_e)
+    }
+
+    std.meta.emit(
+        b,
+        [std.meta.ImplFn { name: "validate_into", overflow: .Default, body }],
+    )
+}
+
+/// Compile-time deriver for `@derive(heme.Validate)`.
+@budget(max_steps: 2000000)
+pub fn derive_validate(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        dv_build(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}

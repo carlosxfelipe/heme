@@ -12,6 +12,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | Path | What |
 | --- | --- |
 | `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`) |
+| `src/validate.blood` | Compile-time `@derive(heme.Validate)` DTO validator (`422` JSON errors) |
 | `src/openapi.blood` | OpenAPI 3.1.0 generator (`http.ApiContract` + `SchemaRegistry`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, SRI, CSP, and security headers |
 | `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json`, CORS) |

@@ -1,0 +1,82 @@
+namespace heme
+
+@derive(Validate)
+pub struct SampleAddress {
+    @Validate(non_empty: true, min_len: 2, msg: "City must have at least 2 characters")
+    pub city: str
+    @Validate(len: 8)
+    pub zip: str = "01001000"
+}
+
+@derive(Validate)
+pub struct SampleSignup {
+    @Validate(non_empty: true, min_len: 3, max_len: 20, msg: "non_empty:Name is required|min_len:Name too short|max_len:Name too long")
+    pub name: str
+    @Validate(non_empty: true, email: true)
+    pub email: str
+    @Validate(min: 18, max: 120)
+    pub age: u16
+    @Validate(url: true)
+    pub website: Option<str> = .None
+    @Validate(uuid: true)
+    pub invite_id: Option<str> = .None
+    @Validate(min_len: 1, max_len: 3)
+    pub tags: Vec<str> = ["rust"]
+    @Validate(nested: true)
+    pub address: SampleAddress = SampleAddress { city: "Sao Paulo" }
+}
+
+test "Validate passes when all rules hold" {
+    let valid = SampleSignup {
+        name: "Carlos",
+        email: "carlos@example.com",
+        age: 30u16,
+        website: .Some("https://blood-lang.org"),
+        invite_id: .Some("550e8400-e29b-41d4-a716-446655440000"),
+        tags: ["blood", "http"],
+        address: SampleAddress { city: "Campinas", zip: "13010000" },
+    }
+    validate(valid)?
+}
+
+test "Validate collects errors across all failing fields including nested structs" {
+    let bad = SampleSignup {
+        name: "Al",
+        email: "not-an-email",
+        age: 15u16,
+        website: .Some("ftp://invalid"),
+        invite_id: .Some("not-a-uuid"),
+        tags: [],
+        address: SampleAddress { city: "A", zip: "123" },
+    }
+    let caught: ValidationError = try {
+        validate(bad)?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+
+    assert caught.status == 422u16
+    assert caught.messages_for("name") == ["Name too short"]
+    assert !caught.messages_for("email").is_empty()
+    assert !caught.messages_for("age").is_empty()
+    assert !caught.messages_for("website").is_empty()
+    assert !caught.messages_for("invite_id").is_empty()
+    assert !caught.messages_for("tags").is_empty()
+    assert caught.messages_for("address.city") == ["City must have at least 2 characters"]
+    assert !caught.messages_for("address.zip").is_empty()
+}
+
+test "validate_or_422 produces JSON 422 http.Answered response" {
+    let bad = SampleAddress { city: "", zip: "12345678" }
+    let ans: http.Response = try {
+        validate_or_422(bad)?
+        http.Response.ok("ok")
+    } catch {
+        http.Answered { answer } => answer,
+    }
+    assert ans.status == 422u16
+    let body = std.text.from_utf8_slice(ans.body.as_bytes())?
+    assert body.contains("Validation failed")
+    assert body.contains("City must have at least 2 characters")
+}

@@ -89,5 +89,15 @@ test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around
         let preflight = http.call(.Options, "/todos")
         assert preflight.status == 204u16
         assert preflight.header("Access-Control-Allow-Methods") is .Some(_)
+
+        let bad_create = http.call(
+            .Post,
+            "/todos",
+            "Content-Type: application/json\r\n",
+            r#"{"title":"ab"}"#,
+        )
+        assert bad_create.status == 422u16
+        let err_json = std.text.from_utf8_slice(bad_create.body.as_bytes())?
+        assert err_json.contains("Title must be at least 3 characters")
     }
 }
