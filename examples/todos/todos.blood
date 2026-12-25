@@ -1,8 +1,8 @@
-/// Todo list CRUD API built with `@derive(http.Api)` and `@derive(Schema)`.
-namespace heme
+/// Todo list CRUD API built with `@derive(http.Api)` and `@derive(heme.Schema)`.
+namespace todos_example
 
 /// Task priority levels.
-@derive(Copy, Eq, Hash, Show, std.Json, http.ParamValue, Schema)
+@derive(Copy, Eq, Hash, Show, std.Json, http.ParamValue, heme.Schema)
 pub enum Priority {
     Low,
     Normal,
@@ -10,20 +10,20 @@ pub enum Priority {
 }
 
 /// Standard JSON error payload documented in OpenAPI.
-@derive(std.Json, Eq, Show, Schema)
+@derive(std.Json, Eq, Show, heme.Schema)
 pub struct ErrorResponse {
     pub error: str
     pub status: u16
 }
 
 /// A single todo item.
-@derive(std.Json, Eq, Show, Schema)
+@derive(std.Json, Eq, Show, heme.Schema)
 pub struct Todo {
     /// Todo ID
-    @Schema(example: "1")
+    @heme.Schema(example: "1")
     pub id: u64
     /// Task title
-    @Schema(example: "Review pull requests")
+    @heme.Schema(example: "Review pull requests")
     pub title: str
     /// Task priority
     pub priority: Priority
@@ -32,7 +32,7 @@ pub struct Todo {
 }
 
 /// Query filters for listing todos.
-@derive(Copy, http.Query, Schema)
+@derive(Copy, http.Query, heme.Schema)
 pub struct ListTodosQuery {
     /// Filter by completion status
     pub done: Option<bool> = .None
@@ -41,20 +41,20 @@ pub struct ListTodosQuery {
 }
 
 /// Payload for creating a new todo.
-@derive(std.Json, Schema)
+@derive(std.Json, heme.Schema)
 pub struct CreateTodo {
     /// Task title (at least 3 characters)
-    @Schema(example: "Ship Blood API")
+    @heme.Schema(example: "Ship Blood API")
     pub title: str
     /// Task priority
     pub priority: Priority = .Normal
 }
 
 /// Payload for replacing an existing todo.
-@derive(std.Json, Schema)
+@derive(std.Json, heme.Schema)
 pub struct UpdateTodo {
     /// Task title (at least 3 characters)
-    @Schema(example: "Review pull requests")
+    @heme.Schema(example: "Review pull requests")
     pub title: str
     /// Task priority
     pub priority: Priority
@@ -63,7 +63,7 @@ pub struct UpdateTodo {
 }
 
 /// Payload for partially updating an existing todo.
-@derive(std.Json, Schema)
+@derive(std.Json, heme.Schema)
 pub struct PatchTodo {
     /// Updated task title
     pub title: Option<str> = .None
@@ -253,7 +253,7 @@ pub layer TodosInMemory: TodosApi {
 
 /// Builds the full OpenAPI 3.1.0 specification JSON for [[TodosApi]].
 pub fn todos_openapi_json() -> str {
-    let reg = SchemaRegistry.new()
+    let reg = heme.SchemaRegistry.new()
     reg.add<Todo>()
     reg.add<CreateTodo>()
     reg.add<UpdateTodo>()
@@ -261,7 +261,7 @@ pub fn todos_openapi_json() -> str {
     reg.add<ListTodosQuery>()
     reg.add<ErrorResponse>()
 
-    let cfg = OpenApiConfig {
+    let cfg = heme.OpenApiConfig {
         title: "Heme — Todos API",
         version: "1.0.0",
         description: "FastAPI-inspired Todo API built with Heme in Blood, featuring OpenAPI 3.1 and Scalar docs.",
@@ -270,28 +270,28 @@ pub fn todos_openapi_json() -> str {
         default_tag: "Todos",
     }
 
-    let op_docs: Vec<OperationDoc> = [
-        OperationDoc {
+    let op_docs: Vec<heme.OperationDoc> = [
+        heme.OperationDoc {
             operation: "get",
             description: "Retrieves a single todo item by its unique identifier.",
-            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+            errors: [heme.ApiErrorDoc { status: 404u16, description: "Todo not found" }],
         },
-        OperationDoc {
+        heme.OperationDoc {
             operation: "update",
             description: "Validates the full payload and replaces an existing todo item.",
-            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+            errors: [heme.ApiErrorDoc { status: 404u16, description: "Todo not found" }],
         },
-        OperationDoc {
+        heme.OperationDoc {
             operation: "patch",
             description: "Updates only the provided fields of an existing todo item.",
-            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+            errors: [heme.ApiErrorDoc { status: 404u16, description: "Todo not found" }],
         },
-        OperationDoc {
+        heme.OperationDoc {
             operation: "remove",
             description: "Deletes an existing todo item by its unique identifier.",
-            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+            errors: [heme.ApiErrorDoc { status: 404u16, description: "Todo not found" }],
         },
     ]
 
-    generate_openapi(TodosApi.Http.contract(), cfg, reg, op_docs)
+    heme.generate_openapi(TodosApi.Http.contract(), cfg, reg, op_docs)
 }

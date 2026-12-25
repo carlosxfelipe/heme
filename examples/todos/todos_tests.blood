@@ -1,4 +1,4 @@
-namespace heme
+namespace todos_example
 
 test "TodosApi CRUD and validation via typed client over Call.Loopback" {
     provide { TodosInMemory, TodosApi.Http.App, http.Call.Loopback } {
@@ -55,15 +55,15 @@ test "TodosApi CRUD and validation via typed client over Call.Loopback" {
 
 test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around TodosApi" {
     let spec = todos_openapi_json()
-    let opts = DocsOptions {
-        scalar: ScalarConfig {
+    let opts = heme.DocsOptions {
+        scalar: heme.ScalarConfig {
             title: "Heme — Todos API",
             theme: .Fastify,
             layout: .Classic,
         },
     }
 
-    provide { TodosInMemory, TodosApi.Http.App, DocsApp(spec, opts) } {
+    provide { TodosInMemory, TodosApi.Http.App, heme.DocsApp(spec, opts) } {
         let root_resp = http.call(.Get, "/")
         assert root_resp.status == 302u16
         assert root_resp.header("Location") == .Some("/docs")

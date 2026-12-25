@@ -1,4 +1,4 @@
-namespace heme
+namespace todos_example
 
 test "todos_openapi_json emits valid OpenAPI 3.1 with paths, query params, and component schemas" {
     let raw = todos_openapi_json()

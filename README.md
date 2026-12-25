@@ -2,16 +2,38 @@
 
 FastAPI-inspired HTTP API framework in **Blood** (`v0.0.23`), featuring:
 
-- **Declarative typed routes** with `@derive(http.Api)` (`todos.blood`)
-- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(Schema)` (`schema.blood` + `openapi.blood`)
-- **Scalar API Reference** at `/docs` with SRI, CSP, and security headers (`scalar.blood` + `docs.blood`)
-- **Todo List CRUD** (`GET/POST /todos`, `GET/PUT/PATCH/DELETE /todos/{id}`) with in-memory `Shared<Mutex<...>>` store and `TestClient` / `Call.Loopback` tests
+- **Declarative typed routes** via `@derive(http.Api)`
+- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)`
+- **Scalar API Reference** at `/docs` with SRI, CSP, and security headers
+- **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 
-## Run
+## Workspace Structure
+
+```text
+heme/
+├── workspace.blood              # Workspace manifest (core library + examples/*)
+├── package.blood                # `heme` library manifest (src: "src")
+├── src/                         # Core framework (`namespace heme`)
+│   ├── schema.blood             # @derive(Schema) compile-time JSON Schema generator
+│   ├── schema_tests.blood
+│   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + SchemaRegistry)
+│   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
+│   ├── scalar_tests.blood
+│   └── docs.blood               # Reusable DocsApp middleware wrapping any http.App
+└── examples/
+    └── todos/                   # Standalone example package (`heme_todos`)
+        ├── package.blood
+        ├── todos.blood          # TodosApi service, DTOs, TodosInMemory, todos_openapi_json()
+        ├── main.blood           # Server entrypoint on port 3000
+        ├── openapi_tests.blood
+        └── todos_tests.blood
+```
+
+## Run the Example
 
 ```sh
 cd heme
-blood run
+blood run todos_example.main
 ```
 
 Then open:
@@ -24,15 +46,5 @@ Then open:
 blood check
 blood lint
 blood test
-blood build heme.main -o ./heme
+blood build todos_example.main -o ./heme-todos
 ```
-
-## Structure
-
-- [schema.blood](schema.blood) — Compile-time `@derive(Schema)` macro (`std.meta`) emitting JSON Schemas from structs, enums, `Option<T>`, `Vec<T>`, defaults, and `///` doc comments
-- [openapi.blood](openapi.blood) — OpenAPI 3.1.0 builder combining `http.ApiContract` with `SchemaRegistry`
-- [scalar.blood](scalar.blood) — Scalar UI renderer (`ScalarTheme`, `ScalarLayout`, SRI, CSP, security headers)
-- [docs.blood](docs.blood) — Reusable `DocsApp` middleware layer wrapping any `http.App`
-- [todos.blood](todos.blood) — Todo list service, DTOs, `TodosInMemory` store, and `todos_openapi_json()`
-- [main.blood](main.blood) — HTTP server entrypoint on port `3000` with graceful signal handling
-- [schema_tests.blood](schema_tests.blood), [scalar_tests.blood](scalar_tests.blood), [openapi_tests.blood](openapi_tests.blood), [todos_tests.blood](todos_tests.blood) — Unit and zero-socket integration tests
