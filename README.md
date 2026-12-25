@@ -48,3 +48,29 @@ blood lint
 blood test
 blood build todos_example.main -o ./heme-todos
 ```
+
+## Benchmark (Heme vs. Golang)
+
+Local HTTP/1.1 keep-alive benchmark comparing the compiled **Heme** (`Blood 0.0.23`) Todo API binary against an equivalent **Golang** (`go1.27.4`, `net/http` + `chi` + struct validation) Todo API binary on the same machine (`Intel Core i3-10110U @ 2.10GHz`, 4 threads, Linux `x86_64`).
+
+Both servers ran an equivalent middleware stack (CORS + routing + JSON serialization/validation + in-memory mutex store, with no request logging or response compression). Each endpoint ran sequentially with `16` concurrent keep-alive connections (`1s` warmup + `5s` measured, `DisableCompression: true`, `0` failed requests):
+
+### Binary Size & Memory (RSS)
+
+| Metric | Heme (Blood) | Golang (`net/http` + `chi`) |
+| --- | ---: | ---: |
+| Compiled binary size | **954 KB** | 15 MB |
+| Idle RSS memory | **2.6 MB** (`2,632 KB`) | 11.8 MB (`12,080 KB`) |
+| Post-load RSS memory | **16.2 MB** (`16,564 KB`) | 38.2 MB (`39,100 KB`) |
+
+### Throughput & Latency
+
+| Endpoint | Stack | Req/s | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `GET /todos` | **Heme (Blood)** | **58,937** | **0.268** | **0.223** | **0.575** | **1.124** |
+| `GET /todos` | Golang | 37,138 | 0.427 | 0.332 | 1.058 | 2.143 |
+| `GET /todos/1` | **Heme (Blood)** | **59,468** | **0.266** | **0.221** | **0.568** | **1.126** |
+| `GET /todos/1` | Golang | 36,435 | 0.435 | 0.337 | 1.098 | 2.154 |
+| `POST /todos` | **Heme (Blood)** | **58,882** | **0.267** | **0.218** | **0.616** | **1.160** |
+| `POST /todos` | Golang | 33,655 | 0.470 | 0.353 | 1.213 | 2.425 |
+
