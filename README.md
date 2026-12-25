@@ -1,4 +1,18 @@
-# Heme
+<div align="center">
+	<img src="logo.svg" width="90px" alt="Heme">
+</div>
+
+<h1 align="center">Heme</h1>
+
+<div align="center">
+
+[![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-C4122F?style=flat&labelColor=16090C)](https://blood-lang.org)
+[![License](https://img.shields.io/badge/license-MIT-C4122F?style=flat&labelColor=16090C)](LICENSE)
+[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-C4122F?style=flat&labelColor=16090C)](#run-the-example)
+[![Scalar Docs](https://img.shields.io/badge/Docs-Scalar-C4122F?style=flat&labelColor=16090C)](#run-the-example)
+[![Early alpha](https://img.shields.io/badge/status-early_alpha-C4122F?style=flat&labelColor=16090C)](#license)
+
+</div>
 
 FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.23`), featuring:
 

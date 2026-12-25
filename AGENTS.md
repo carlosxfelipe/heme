@@ -1,3 +1,40 @@
-This is a Blood package (`package.blood` + `.blood` files).
-Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
+# AGENTS.md
+
+This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](https://blood-lang.org) (`0.0.23`) with compile-time OpenAPI 3.1.0 schemas and Scalar docs.
+
+## Read before a change
+
+- [README.md](README.md): project overview, workspace structure, and benchmark methodology.
+- `blood guide`, `blood guide std`, and `blood show <sym>`: Blood is pre-alpha (`0.0.23`), so verify signatures and rules locally instead of relying on memory.
+
+## Where things are
+
+| Path | What |
+| --- | --- |
+| `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`) |
+| `src/openapi.blood` | OpenAPI 3.1.0 generator (`http.ApiContract` + `SchemaRegistry`) |
+| `src/scalar.blood` | Scalar UI HTML renderer, SRI, CSP, and security headers |
+| `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json`, CORS) |
+| `src/*_tests.blood` | Unit tests for schema derivation and Scalar rendering/headers |
+| `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `main.blood`, tests) |
+| `package.blood`, `workspace.blood` | Library and workspace manifests (`src: "src"`, `members: [".", "examples/*"]`) |
+
+## Commands
+
+```sh
+blood check                         # types, ownership, and effect checks across workspace
+blood lint                          # static lint checks
+blood test                          # unit and zero-socket loopback tests
+blood run todos_example.main        # start the Todo API example on :3000
+blood build todos_example.main      # compile native release binary
+```
+
+## Rules that are easy to get wrong
+
+- **Keep `src/` a pure library.** Do not add `fn main()` or require `std.sys.*` host capabilities inside `src/`, so downstream packages can depend on `heme` without extra capability grants.
+- **Single source of truth for OpenAPI.** DTOs use `@derive(heme.Schema)` and APIs use `@derive(http.Api)` (`ApiContract`); `///` doc comments feed OpenAPI descriptions. Avoid manual duplicate schema definitions.
+- **Preserve Scalar security headers.** Keep HTML escaping (`escape_html`), paired default CDN + SRI, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`.
+- **Test both success and failure paths without sockets.** Use `http.Call.Loopback` and `http.call` for route tests (including `404` and `422` validation paths). Ensure a test fails without the change it covers.
+- **Do not hand-edit tool-managed files.** Update dependencies via `blood pkg`, not by manually editing `package.lock` or `.blood/`.
+- **Blood syntax reminders.** There are no imports (qualify names like `heme.*`, `http.*`, `std.*`); `let` is already mutable (never write `let mut`); `mut` and `move` belong at both the parameter and call site; mark internal helpers `priv`.
+- **Keep claims factual.** Run `blood check`, `blood lint`, and `blood test` after edits and report only what actually ran and passed.
