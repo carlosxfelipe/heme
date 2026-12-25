@@ -1,6 +1,6 @@
 # Heme
 
-FastAPI-inspired HTTP API framework in **Blood** (`v0.0.23`), featuring:
+FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.23`), featuring:
 
 - **Declarative typed routes** via `@derive(http.Api)`
 - **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)`
@@ -73,4 +73,10 @@ Both servers ran an equivalent middleware stack (CORS + routing + JSON serializa
 | `GET /todos/1` | Golang | 36,435 | 0.435 | 0.337 | 1.098 | 2.154 |
 | `POST /todos` | **Heme (Blood)** | **58,882** | **0.267** | **0.218** | **0.616** | **1.160** |
 | `POST /todos` | Golang | 33,655 | 0.470 | 0.353 | 1.213 | 2.425 |
+
+## License
+
+[MIT](LICENSE)
+
+Heme is an independent project. It is not affiliated with, made or endorsed by Anomaly, who make Blood.
 
