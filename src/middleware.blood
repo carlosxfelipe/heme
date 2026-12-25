@@ -1,0 +1,77 @@
+/// Composable `http.App` middleware layers and services for Heme.
+namespace heme
+
+/// Configuration for [[SecurityHeadersApp]].
+pub struct SecurityHeadersConfig {
+    pub x_content_type_options: str = "nosniff"
+    pub x_frame_options: str = "DENY"
+    pub referrer_policy: str = "no-referrer"
+}
+
+/// Middleware layer that applies baseline HTTP security headers to every response.
+pub layer SecurityHeadersApp(config: SecurityHeadersConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let resp = http.App.handle(mut req)
+        if !config.x_content_type_options.is_empty() {
+            resp = resp.with_header("X-Content-Type-Options", config.x_content_type_options)
+        }
+        if !config.x_frame_options.is_empty() {
+            resp = resp.with_header("X-Frame-Options", config.x_frame_options)
+        }
+        if !config.referrer_policy.is_empty() {
+            resp = resp.with_header("Referrer-Policy", config.referrer_policy)
+        }
+        resp
+    }
+}
+
+/// Middleware layer that propagates an incoming `X-Request-Id` or generates a sequential one.
+pub layer RequestIdApp: http.App needs { http.App } {
+    let counter: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let req_id: str = match req.header("X-Request-Id") {
+            .Some(v) if !v.trim().is_empty() => v.trim(),
+            _ => {
+                let n = counter.fetch_add(1u64, std.sync.Ordering.Relaxed) + 1u64
+                "req-${n}"
+            },
+        }
+        let resp = http.App.handle(mut req)
+        resp.with_header("X-Request-Id", req_id)
+    }
+}
+
+/// Request-level authentication/authorization hook used by [[AuthGuardApp]].
+///
+/// Return `.Some(response)` to short-circuit with `401`/`403`, or `.None` to continue.
+pub service AuthGuard {
+    fn check_request(req: http.Request) -> Option<http.Response>
+}
+
+/// Middleware layer that runs [[AuthGuard.check_request]] before dispatching matched requests.
+pub layer AuthGuardApp: http.App needs { http.App, AuthGuard } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if AuthGuard.check_request(req) is .Some(rejected) {
+            return rejected
+        }
+        http.App.handle(mut req)
+    }
+}
+
+/// Extracts a `Bearer <token>` from `req`, returning `None` when absent or malformed.
+pub fn bearer_token(req: http.Request) -> Option<str> {
+    req.bearer()
+}

@@ -1,0 +1,369 @@
+/// Security primitives for `examples/auth`: Argon2id password hashing, legacy Django
+/// `pbkdf2_sha256` verification, constant-time comparisons, dummy timing mitigation,
+/// CSPRNG UUIDv4 / 6-digit OTP generation, and HS256 JWT issue/verification.
+namespace auth_example
+
+pub const DEFAULT_ARGON_MEM_KIB: u32 = 65536u32
+pub const DEFAULT_ARGON_ITERATIONS: u32 = 3u32
+pub const DEFAULT_ARGON_PARALLELISM: u32 = 2u32
+pub const ARGON_SALT_LEN: u64 = 16u64
+pub const ARGON_KEY_LEN: u64 = 32u64
+pub const JWT_ISSUER: str = "heme-auth"
+pub const DEFAULT_DEV_SECRET: str = "heme-auth-dev-secret-change-me-at-least-32-bytes"
+
+/// Password hashing parameters (`production()` matches OWASP / `go-huma-auth` defaults).
+@derive(Copy, Eq, Show)
+pub struct PasswordConfig {
+    pub mem_kib: u32 = DEFAULT_ARGON_MEM_KIB
+    pub iterations: u32 = DEFAULT_ARGON_ITERATIONS
+    pub parallelism: u32 = DEFAULT_ARGON_PARALLELISM
+}
+
+pub fn PasswordConfig.production() -> PasswordConfig {
+    PasswordConfig {}
+}
+
+/// Errors raised by password validation, hashing, or JWT operations.
+@derive(Eq, Show)
+pub enum SecurityError {
+    WeakPassword { message: str },
+    CryptoFailed { detail: str },
+    InvalidToken,
+}
+
+/// Validates baseline password strength (length, whitespace, numeric-only, common list).
+pub fn validate_password(password: str) fails { SecurityError } {
+    let char_len = std.text.char_count(password)
+    if char_len < 6u64 {
+        fail SecurityError.WeakPassword { message: "Password must be at least 6 characters." }
+    }
+    if char_len > 128u64 {
+        fail SecurityError.WeakPassword { message: "Password must be at most 128 characters." }
+    }
+    if password.trim().is_empty() {
+        fail SecurityError.WeakPassword { message: "Password cannot be only whitespace." }
+    }
+    let all_digits = for i in 0u64..password.len() {
+        let b = password.byte(i)
+        if b < '0' || b > '9' { break false }
+    } else {
+        true
+    }
+    if all_digits {
+        fail SecurityError.WeakPassword { message: "Password cannot be entirely numeric." }
+    }
+    let lower = std.text.lower(password)
+    let common: [str; 9] = [
+        "123456",
+        "12345678",
+        "123456789",
+        "password",
+        "qwerty",
+        "abc123",
+        "111111",
+        "letmein",
+        "admin123",
+    ]
+    for bad in common {
+        if lower == bad {
+            fail SecurityError.WeakPassword { message: "This password is too common." }
+        }
+    }
+}
+
+/// Hashes a plaintext password or OTP secret using Argon2id and CSPRNG salt.
+pub fn hash_password(plain: str, cfg: PasswordConfig = PasswordConfig.production()) -> str
+    needs { std.sys.Random } fails { SecurityError } {
+    let salt: Vec<u8> = try {
+        std.sys.Random.bytes(ARGON_SALT_LEN)?
+    } catch {
+        std.os.Errno { .. } => fail SecurityError.CryptoFailed { detail: "random salt failed" },
+    }
+    let pw_bytes = std.bytes.of_str(plain)
+    let digest: Vec<u8> = try {
+        std.crypto.argon2id(pw_bytes, salt, cfg.mem_kib, cfg.iterations, cfg.parallelism, ARGON_KEY_LEN)?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "argon2id failed" },
+    }
+    let b64_salt = std.enc.base64_str(salt, .StandardNoPad)
+    let b64_hash = std.enc.base64_str(digest, .StandardNoPad)
+    "$$argon2id$$v=19$$m=${cfg.mem_kib},t=${cfg.iterations},p=${cfg.parallelism}$$${b64_salt}$$${b64_hash}"
+}
+
+priv fn parse_argon_u32_param(part: str, prefix: str) -> u32 fails { SecurityError } {
+    if !part.starts_with(prefix) {
+        fail SecurityError.CryptoFailed { detail: "malformed argon2id param" }
+    }
+    let raw = part[prefix.len()..]
+    let v: u64 = try {
+        std.num.parse_u64(raw)?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "invalid argon2id param" },
+    }
+    if v == 0u64 || v > std.u32.MAX.to_u64() {
+        fail SecurityError.CryptoFailed { detail: "argon2id param out of range" }
+    }
+    v.to_u32()
+}
+
+priv fn verify_argon2id(plain: str, encoded: str) -> bool fails { SecurityError } {
+    let parts = encoded.split("$$")
+    if parts.len() != 6u64 || parts[1u64] != "argon2id" || parts[2u64] != "v=19" {
+        fail SecurityError.CryptoFailed { detail: "invalid argon2id header" }
+    }
+    let params = parts[3u64].split(",")
+    if params.len() != 3u64 {
+        fail SecurityError.CryptoFailed { detail: "invalid argon2id params" }
+    }
+    let mem_kib = parse_argon_u32_param(params[0u64], "m=")?
+    let iters = parse_argon_u32_param(params[1u64], "t=")?
+    let par = parse_argon_u32_param(params[2u64], "p=")?
+
+    let salt = try {
+        std.enc.base64_decode_vec(parts[4u64], .StandardNoPad)?
+    } catch {
+        std.Malformed { .. } => fail SecurityError.CryptoFailed { detail: "invalid argon2id salt" },
+    }
+    let expected = try {
+        std.enc.base64_decode_vec(parts[5u64], .StandardNoPad)?
+    } catch {
+        std.Malformed { .. } => fail SecurityError.CryptoFailed { detail: "invalid argon2id digest" },
+    }
+    if expected.is_empty() {
+        return false
+    }
+    let actual = try {
+        std.crypto.argon2id(std.bytes.of_str(plain), salt, mem_kib, iters, par, expected.len())?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "argon2id verification failed" },
+    }
+    std.crypto.ct_eq(actual, expected)
+}
+
+priv fn verify_django_pbkdf2(plain: str, encoded: str) -> bool fails { SecurityError } {
+    let parts = encoded.split("$$")
+    if parts.len() != 4u64 || parts[0u64] != "pbkdf2_sha256" {
+        fail SecurityError.CryptoFailed { detail: "invalid pbkdf2_sha256 format" }
+    }
+    let iters_u64: u64 = try {
+        std.num.parse_u64(parts[1u64])?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "invalid pbkdf2 iterations" },
+    }
+    if iters_u64 == 0u64 || iters_u64 > std.u32.MAX.to_u64() {
+        fail SecurityError.CryptoFailed { detail: "pbkdf2 iterations out of range" }
+    }
+    let expected = try {
+        std.enc.base64_decode_vec(parts[3u64], .Standard)?
+    } catch {
+        std.Malformed { .. } => fail SecurityError.CryptoFailed { detail: "invalid pbkdf2 digest" },
+    }
+    if expected.is_empty() {
+        return false
+    }
+    let actual = try {
+        std.crypto.pbkdf2_hmac_sha256(
+            std.bytes.of_str(plain),
+            std.bytes.of_str(parts[2u64]),
+            iters_u64.to_u32(),
+            expected.len(),
+        )?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "pbkdf2 failed" },
+    }
+    std.crypto.ct_eq(actual, expected)
+}
+
+/// Verifies `plain` against an Argon2id or legacy Django `pbkdf2_sha256` digest in constant time.
+pub fn verify_password(plain: str, encoded: str) -> bool fails { SecurityError } {
+    if encoded.starts_with("$$argon2id$$") {
+        return verify_argon2id(plain, encoded)?
+    }
+    if encoded.starts_with("pbkdf2_sha256$$") {
+        return verify_django_pbkdf2(plain, encoded)?
+    }
+    fail SecurityError.CryptoFailed { detail: "unsupported password hash format" }
+}
+
+/// Reports whether a stored digest should be upgraded to Argon2id.
+pub fn needs_rehash(encoded: str) -> bool {
+    !encoded.starts_with("$$argon2id$$")
+}
+
+/// Constant-time mitigation check executed when an account email is not found.
+pub fn dummy_verify(plain: str, dummy_hash: str) {
+    if dummy_hash.is_empty() {
+        return
+    }
+    let _ = try {
+        let _ = verify_password(plain, dummy_hash)?
+        true
+    } catch {
+        SecurityError.CryptoFailed { .. } | SecurityError.WeakPassword { .. } | SecurityError.InvalidToken => false,
+    }
+}
+
+/// Generates an RFC 4122 UUIDv4 string from OS CSPRNG bytes.
+pub fn generate_uuid_v4() -> str needs { std.sys.Random } fails { SecurityError } {
+    let raw: Vec<u8> = try {
+        std.sys.Random.bytes(16u64)?
+    } catch {
+        std.os.Errno { .. } => fail SecurityError.CryptoFailed { detail: "uuid random failed" },
+    }
+    raw[6u64] = (raw[6u64] & 0x0Fu8) | 0x40u8
+    raw[8u64] = (raw[8u64] & 0x3Fu8) | 0x80u8
+    let hex = std.enc.hex_str(raw)
+    "${hex[0u64..8u64]}-${hex[8u64..12u64]}-${hex[12u64..16u64]}-${hex[16u64..20u64]}-${hex[20u64..32u64]}"
+}
+
+/// Generates a 6-digit zero-padded OTP code (`000000`–`999999`) with rejection sampling.
+pub fn generate_otp_6() -> str needs { std.sys.Random } fails { SecurityError } {
+    let code: u64 = loop (step: u64 = 0u64) {
+        let raw: Vec<u8> = try {
+            std.sys.Random.bytes(4u64)?
+        } catch {
+            std.os.Errno { .. } => fail SecurityError.CryptoFailed { detail: "otp random failed" },
+        }
+        let n: u64 = (raw[0u64].to_u64() << 24u64)
+            | (raw[1u64].to_u64() << 16u64)
+            | (raw[2u64].to_u64() << 8u64)
+            | raw[3u64].to_u64()
+        if n < 4_294_000_000u64 || step > 32u64 {
+            break n % 1_000_000u64
+        }
+        continue(step + 1u64)
+    }
+    let out = ""
+    std.text.push_u64_pad_start(mut out, code, 6u64, std.text.Char('0'))
+    out
+}
+
+/// Returns current UTC Unix timestamp in seconds.
+pub fn now_unix_s() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000i64
+}
+
+// ── JWT (HS256) ─────────────────────────────────────────────────────────────────────────────
+
+@derive(std.Json, Eq, Show)
+pub struct AuthClaims {
+    pub iss: str
+    pub sub: str
+    pub exp: i64
+    pub iat: i64
+    pub jti: str
+    pub user_id: str
+    pub email: str
+    pub token_type: str
+}
+
+@derive(Eq, Show)
+pub struct TokenPair {
+    pub access: str
+    pub refresh: str
+    pub refresh_jti: str
+    pub refresh_expires_at: i64
+}
+
+pub struct JwtConfig {
+    pub secret: str = DEFAULT_DEV_SECRET
+    pub access_ttl_s: i64 = 900i64
+    pub refresh_ttl_s: i64 = 604800i64
+    pub issuer: str = JWT_ISSUER
+}
+
+pub fn issue_token_pair(cfg: JwtConfig, user_id: str, email: str) -> TokenPair
+    needs { std.sys.Clock, std.sys.Random } fails { SecurityError } {
+    let sk = try {
+        jwt.SigningKey.hs256(std.bytes.of_str(cfg.secret))?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "invalid jwt signing key" },
+    }
+    let now = now_unix_s()
+    let access_jti = generate_uuid_v4()?
+    let refresh_jti = generate_uuid_v4()?
+    let refresh_exp = now + cfg.refresh_ttl_s
+
+    let access_claims = AuthClaims {
+        iss: cfg.issuer.clone(),
+        sub: user_id.clone(),
+        exp: now + cfg.access_ttl_s,
+        iat: now,
+        jti: access_jti,
+        user_id: user_id.clone(),
+        email: email.clone(),
+        token_type: "access",
+    }
+    let refresh_claims = AuthClaims {
+        iss: cfg.issuer.clone(),
+        sub: user_id.clone(),
+        exp: refresh_exp,
+        iat: now,
+        jti: refresh_jti.clone(),
+        user_id: user_id.clone(),
+        email: email.clone(),
+        token_type: "refresh",
+    }
+
+    let hdr = jwt.Header.new(.HS256)
+    let access = try {
+        jwt.sign_typed(hdr.clone(), access_claims, sk)?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "failed to sign access token" },
+    }
+    let refresh = try {
+        jwt.sign_typed(hdr, refresh_claims, sk)?
+    } catch {
+        _ => fail SecurityError.CryptoFailed { detail: "failed to sign refresh token" },
+    }
+
+    TokenPair {
+        access,
+        refresh,
+        refresh_jti,
+        refresh_expires_at: refresh_exp,
+    }
+}
+
+pub fn verify_any_token(cfg: JwtConfig, token: str) -> AuthClaims
+    needs { std.sys.Clock } fails { SecurityError } {
+    let vk = try {
+        jwt.VerifyingKey.hs256(std.bytes.of_str(cfg.secret))?
+    } catch {
+        _ => fail SecurityError.InvalidToken,
+    }
+    let policy = jwt.Validation {
+        allowed_algorithms: jwt.AlgorithmSet.only(.HS256),
+        now: now_unix_s(),
+        require_exp: true,
+        require_iat: true,
+        require_iss: true,
+        require_sub: true,
+        require_jti: true,
+        issuer: .Some(cfg.issuer.clone()),
+    }
+    let verified = try {
+        jwt.verify_typed<AuthClaims>(token, vk, policy)?
+    } catch {
+        _ => fail SecurityError.InvalidToken,
+    }
+    verified.payload
+}
+
+pub fn parse_access_token(cfg: JwtConfig, token: str) -> AuthClaims
+    needs { std.sys.Clock } fails { SecurityError } {
+    let claims = verify_any_token(cfg, token)?
+    if claims.token_type != "access" || claims.user_id.is_empty() {
+        fail SecurityError.InvalidToken
+    }
+    claims
+}
+
+pub fn parse_refresh_token(cfg: JwtConfig, token: str) -> AuthClaims
+    needs { std.sys.Clock } fails { SecurityError } {
+    let claims = verify_any_token(cfg, token)?
+    if claims.token_type != "refresh" || claims.jti.is_empty() || claims.user_id.is_empty() {
+        fail SecurityError.InvalidToken
+    }
+    claims
+}

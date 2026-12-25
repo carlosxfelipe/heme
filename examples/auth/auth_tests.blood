@@ -1,0 +1,529 @@
+/// Tests for `examples/auth`: Argon2id, legacy Django `pbkdf2_sha256`, HS256 JWT rotation
+/// & blacklist, OTP password reset, Heme middlewares, OpenAPI 3.1 `bearerAuth`, and Admin RBAC.
+namespace auth_example
+
+priv struct OtpMail {
+    pub email: str
+    pub otp: str
+}
+
+priv fn fast_test_pw_cfg() -> PasswordConfig {
+    PasswordConfig { mem_kib: 1024u32, iterations: 1u32, parallelism: 1u32 }
+}
+
+priv fn new_inbox_box() -> std.sync.Shared<std.sync.Mutex<Vec<OtpMail>>> {
+    std.sync.Shared.new_mutex<Vec<OtpMail>>([])
+}
+
+priv fn close_inbox_box(move box: std.sync.Shared<std.sync.Mutex<Vec<OtpMail>>>) {
+    std.sync.Shared.release_mutex(move box)
+}
+
+priv layer MemoryMailer(move box: std.sync.Shared<std.sync.Mutex<Vec<OtpMail>>>): AuthMailer {
+    defer close_inbox_box(move box)
+
+    fn send_otp(email: str, otp: str) {
+        std.sync.Shared.with_mutex(box, { mut list =>
+            list.push(OtpMail { email: email.clone(), otp: otp.clone() })
+        })
+    }
+}
+
+priv fn make_test_db() -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
+    let db = bsqlite.Database.open_memory_rw()?
+    match (try init_auth_schema(mut db)) {
+        .Ok(_) => (),
+        .Err(e) => {
+            bsqlite.Database.close(move db)
+            fail e
+        },
+    }
+    db
+}
+
+priv fn json_headers(token: str = "") -> str {
+    if token.is_empty() {
+        "Content-Type: application/json\r\n"
+    } else {
+        "Authorization: Bearer ${token}\r\nContent-Type: application/json\r\n"
+    }
+}
+
+priv fn body_str(resp: http.Response) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(resp.body.as_bytes())?
+}
+
+priv fn expect_field_str(json_body: str, key: str) -> str fails { std.json.Bad, std.NotFound } {
+    let doc = std.json.Doc.parse(json_body)?
+    match doc.root().get(key) {
+        .Some(node) => match node.as_str() {
+            .Some(s) => s,
+            .None => fail std.NotFound {},
+        },
+        .None => fail std.NotFound {},
+    }
+}
+
+priv fn make_django_pbkdf2(plain: str, salt: str, iters: u32) -> str fails { std.crypto.Pbkdf2Error } {
+    let derived = std.crypto.pbkdf2_hmac_sha256(
+        std.bytes.of_str(plain),
+        std.bytes.of_str(salt),
+        iters,
+        32u64,
+    )?
+    let b64 = std.enc.base64_str(derived.view_of(), .Standard)
+    "pbkdf2_sha256$$${iters}$$${salt}$$${b64}"
+}
+
+test "Password policy, Argon2id roundtrip, Django pbkdf2_sha256 legacy check, and dummy_verify" {
+    provide { std.sys.Host } {
+        let prod = PasswordConfig.production()
+        assert prod.mem_kib == 65536u32
+        assert prod.iterations == 3u32
+        assert prod.parallelism == 2u32
+
+        assert (try validate_password("short")) is .Err(SecurityError.WeakPassword { .. })
+        assert (try validate_password("      ")) is .Err(SecurityError.WeakPassword { .. })
+        assert (try validate_password("12345678")) is .Err(SecurityError.WeakPassword { .. })
+        assert (try validate_password("password")) is .Err(SecurityError.WeakPassword { .. })
+        validate_password("StrongPass#2026")?
+
+        let cfg = fast_test_pw_cfg()
+        let h = hash_password("StrongPass#2026", cfg)?
+        assert h.starts_with("$$argon2id$$")
+        assert !needs_rehash(h)
+        assert verify_password("StrongPass#2026", h)?
+        assert !verify_password("WrongPass#2026", h)?
+
+        let django_hash = make_django_pbkdf2("LegacyPass#1", "salty123", 1000u32)?
+        assert needs_rehash(django_hash)
+        assert verify_password("LegacyPass#1", django_hash)?
+        assert !verify_password("OtherPass#1", django_hash)?
+
+        dummy_verify("probe-password", h)
+    }
+}
+
+test "JWT HS256 signing, verification, token_type isolation, and OTP format" {
+    provide { std.sys.Host } {
+        let cfg = JwtConfig { secret: "unit-test-secret-with-at-least-32-bytes" }
+        let pair = issue_token_pair(cfg, "user-123", "alice@example.com")?
+
+        let access = parse_access_token(cfg, pair.access)?
+        assert access.user_id == "user-123"
+        assert access.email == "alice@example.com"
+        assert access.token_type == "access"
+
+        assert (try parse_refresh_token(cfg, pair.access)) is .Err(SecurityError.InvalidToken)
+        assert (try parse_access_token(cfg, pair.refresh)) is .Err(SecurityError.InvalidToken)
+
+        let refresh = parse_refresh_token(cfg, pair.refresh)?
+        assert refresh.token_type == "refresh"
+        assert !refresh.jti.is_empty()
+
+        let wrong_cfg = JwtConfig { secret: "another-secret-with-at-least-32-bytes" }
+        assert (try parse_access_token(wrong_cfg, pair.access)) is .Err(SecurityError.InvalidToken)
+
+        let otp = generate_otp_6()?
+        assert is_six_digits(otp)
+    }
+}
+
+test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request-id headers" {
+    provide { std.sys.Host } {
+        let pw_cfg = fast_test_pw_cfg()
+        let dummy = hash_password("dummy-password", pw_cfg)?
+        let jwt_cfg = JwtConfig { secret: "test-secret-must-be-at-least-32-bytes" }
+        let spec = auth_openapi_json()
+        let docs_opts = heme.DocsOptions {
+            docs_url: "/api/v1/docs",
+            openapi_url: "/api/v1/openapi.json",
+            redirect_root: false,
+            scalar: heme.ScalarConfig { title: "Heme Auth API", theme: .Fastify, layout: .Classic },
+        }
+        let inbox = new_inbox_box()
+        defer close_inbox_box(move inbox)
+        let db = make_test_db()?
+        let inbox_layer = inbox.share()
+
+        provide {
+            AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
+            SqliteAuthStore(move db),
+            MemoryMailer(move inbox_layer),
+            AuthApiLive,
+            AuthApi.Http.App,
+            JwtAuthGuard,
+            heme.AuthGuardApp,
+            heme.DocsApp(spec, docs_opts),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+            heme.RequestIdApp,
+        } {
+            let health = http.call(.Get, "/api/health")
+            assert health.status == 200u16
+            assert body_str(health)? == "{\"status\":\"ok\"}"
+            assert health.header("X-Content-Type-Options") == .Some("nosniff")
+            assert health.header("X-Frame-Options") == .Some("DENY")
+            assert health.header("Referrer-Policy") == .Some("no-referrer")
+            assert health.header("X-Request-Id") == .Some("req-1")
+
+            let ping = http.call(.Get, "/api/v1/core/ping", "X-Request-Id: custom-trace-99\r\n")
+            assert ping.status == 200u16
+            assert body_str(ping)? == "{\"ping\":\"pong\"}"
+            assert ping.header("X-Request-Id") == .Some("custom-trace-99")
+
+            let spec_resp = http.call(.Get, "/api/v1/openapi.json")
+            assert spec_resp.status == 200u16
+            let spec_text = body_str(spec_resp)?
+            assert spec_text.contains("\"bearerAuth\"")
+            assert spec_text.contains("\"bearerFormat\":\"JWT\"")
+            assert spec_text.contains("\"/api/v1/auth/me\"")
+            assert spec_text.contains("\"/api/v1/admin/users/{user_id}\"")
+
+            let docs_resp = http.call(.Get, "/api/v1/docs")
+            assert docs_resp.status == 200u16
+            let docs_html = body_str(docs_resp)?
+            assert docs_html.contains("Heme Auth API")
+            assert docs_html.contains("/api/v1/openapi.json")
+        }
+    }
+}
+
+test "Auth register, login, me PATCH birth_date semantics, refresh rotation, logout, and OTP reset" {
+    provide { std.sys.Host } {
+        let pw_cfg = fast_test_pw_cfg()
+        let dummy = hash_password("dummy-password", pw_cfg)?
+        let jwt_cfg = JwtConfig { secret: "test-secret-must-be-at-least-32-bytes" }
+        let spec = auth_openapi_json()
+        let docs_opts = heme.DocsOptions { docs_url: "/api/v1/docs", openapi_url: "/api/v1/openapi.json", redirect_root: false }
+        let inbox = new_inbox_box()
+        defer close_inbox_box(move inbox)
+        let db = make_test_db()?
+        let inbox_layer = inbox.share()
+
+        provide {
+            AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
+            SqliteAuthStore(move db),
+            MemoryMailer(move inbox_layer),
+            AuthApiLive,
+            AuthApi.Http.App,
+            JwtAuthGuard,
+            heme.AuthGuardApp,
+            heme.DocsApp(spec, docs_opts),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+            heme.RequestIdApp,
+        } {
+            let weak_reg = http.call(
+                .Post,
+                "/api/v1/auth/register",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"name\":\"Alice\",\"password\":\"123456\"}",
+            )
+            assert weak_reg.status == 422u16
+
+            let reg = http.call(
+                .Post,
+                "/api/v1/auth/register",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"name\":\"Alice\",\"password\":\"StrongPass#2026\",\"birth_date\":\"1995-05-10\"}",
+            )
+            assert reg.status == 201u16
+            let reg_body = body_str(reg)?
+            let access1 = expect_field_str(reg_body, "access")?
+            let refresh1 = expect_field_str(reg_body, "refresh")?
+
+            let dup_reg = http.call(
+                .Post,
+                "/api/v1/auth/register",
+                json_headers(),
+                "{\"email\":\"ALICE@example.com\",\"name\":\"Alice2\",\"password\":\"StrongPass#2026\"}",
+            )
+            assert dup_reg.status == 409u16
+
+            let unauth_me = http.call(.Get, "/api/v1/auth/me")
+            assert unauth_me.status == 401u16
+
+            let refresh_as_access = http.call(.Get, "/api/v1/auth/me", json_headers(refresh1))
+            assert refresh_as_access.status == 401u16
+
+            let me_ok = http.call(.Get, "/api/v1/auth/me", json_headers(access1))
+            assert me_ok.status == 200u16
+            assert body_str(me_ok)?.contains("\"birth_date\":\"1995-05-10\"")
+
+            // Omitting birth_date must keep the existing value
+            let patch_name = http.call(
+                .Patch,
+                "/api/v1/auth/me",
+                json_headers(access1),
+                "{\"name\":\"Alice Updated\"}",
+            )
+            assert patch_name.status == 200u16
+            let patch_name_body = body_str(patch_name)?
+            assert patch_name_body.contains("Alice Updated")
+            assert patch_name_body.contains("\"birth_date\":\"1995-05-10\"")
+
+            // Explicit null clears birth_date
+            let patch_clear = http.call(
+                .Patch,
+                "/api/v1/auth/me",
+                json_headers(access1),
+                "{\"birth_date\":null}",
+            )
+            assert patch_clear.status == 200u16
+            assert !body_str(patch_clear)?.contains("1995-05-10")
+
+            // Login errors & success
+            let bad_login = http.call(
+                .Post,
+                "/api/v1/auth/login",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"password\":\"WrongPass#999\"}",
+            )
+            assert bad_login.status == 401u16
+
+            let unknown_login = http.call(
+                .Post,
+                "/api/v1/auth/login",
+                json_headers(),
+                "{\"email\":\"nobody@example.com\",\"password\":\"StrongPass#2026\"}",
+            )
+            assert unknown_login.status == 401u16
+
+            // Refresh token rotation
+            let rotated = http.call(
+                .Post,
+                "/api/v1/auth/refresh",
+                json_headers(),
+                "{\"refresh\":\"${refresh1}\"}",
+            )
+            assert rotated.status == 200u16
+            let rot_body = body_str(rotated)?
+            let access2 = expect_field_str(rot_body, "access")?
+            let refresh2 = expect_field_str(rot_body, "refresh")?
+            assert refresh2 != refresh1
+
+            let reuse_old = http.call(
+                .Post,
+                "/api/v1/auth/refresh",
+                json_headers(),
+                "{\"refresh\":\"${refresh1}\"}",
+            )
+            assert reuse_old.status == 401u16
+
+            let verify_ok = http.call(
+                .Post,
+                "/api/v1/token/verify",
+                json_headers(),
+                "{\"token\":\"${access2}\"}",
+            )
+            assert verify_ok.status == 200u16 || verify_ok.status == 204u16
+
+            // Logout blacklists refresh2
+            let logout_resp = http.call(
+                .Post,
+                "/api/v1/auth/logout",
+                json_headers(),
+                "{\"refresh\":\"${refresh2}\"}",
+            )
+            assert logout_resp.status == 200u16
+
+            let verify_revoked = http.call(
+                .Post,
+                "/api/v1/token/verify",
+                json_headers(),
+                "{\"token\":\"${refresh2}\"}",
+            )
+            assert verify_revoked.status == 401u16
+
+            // Re-login to get an active refresh3, then reset password via OTP -> revokes refresh3
+            let relogin = http.call(
+                .Post,
+                "/api/v1/auth/login",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"password\":\"StrongPass#2026\"}",
+            )
+            assert relogin.status == 200u16
+            let refresh3 = expect_field_str(body_str(relogin)?, "refresh")?
+
+            let forgot = http.call(
+                .Post,
+                "/api/v1/auth/forgot-password",
+                json_headers(),
+                "{\"email\":\"alice@example.com\"}",
+            )
+            assert forgot.status == 200u16
+
+            let otp_code: str = std.sync.Shared.with_mutex(inbox, { mut list =>
+                assert list.len() == 1u64
+                list[0u64].otp.clone()
+            })
+
+            let bad_otp = http.call(
+                .Post,
+                "/api/v1/auth/reset-password",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"otp\":\"000000\",\"new_password\":\"NewStrong#2026\"}",
+            )
+            assert bad_otp.status == 400u16
+
+            let reset_ok = http.call(
+                .Post,
+                "/api/v1/auth/reset-password",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"otp\":\"${otp_code}\",\"new_password\":\"NewStrong#2026\"}",
+            )
+            assert reset_ok.status == 200u16
+
+            let revoked_after_reset = http.call(
+                .Post,
+                "/api/v1/auth/refresh",
+                json_headers(),
+                "{\"refresh\":\"${refresh3}\"}",
+            )
+            assert revoked_after_reset.status == 401u16
+
+            let new_login = http.call(
+                .Post,
+                "/api/v1/auth/login",
+                json_headers(),
+                "{\"email\":\"alice@example.com\",\"password\":\"NewStrong#2026\"}",
+            )
+            assert new_login.status == 200u16
+        }
+    }
+}
+
+test "Admin RBAC, list/filter, self-modification guard, session revocation, and user deletion" {
+    provide { std.sys.Host } {
+        let pw_cfg = fast_test_pw_cfg()
+        let dummy = hash_password("dummy-password", pw_cfg)?
+        let jwt_cfg = JwtConfig { secret: "test-secret-must-be-at-least-32-bytes" }
+        let spec = auth_openapi_json()
+        let docs_opts = heme.DocsOptions { docs_url: "/api/v1/docs", openapi_url: "/api/v1/openapi.json", redirect_root: false }
+        let inbox = new_inbox_box()
+        defer close_inbox_box(move inbox)
+        let admin_hash = hash_password("AdminPass#2026", pw_cfg)?
+        let user_hash = hash_password("MemberPass#2026", pw_cfg)?
+        let db = make_test_db()?
+        let inbox_layer = inbox.share()
+
+        provide {
+            AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
+            SqliteAuthStore(move db),
+            MemoryMailer(move inbox_layer),
+            AuthApiLive,
+            AuthApi.Http.App,
+            JwtAuthGuard,
+            heme.AuthGuardApp,
+            heme.DocsApp(spec, docs_opts),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+            heme.RequestIdApp,
+        } {
+            let now = now_unix_s()
+            let admin = AuthStore.create_user("admin-1", "admin@example.com", admin_hash, "Admin", .None, true, true, now)?
+            let member = AuthStore.create_user("user-1", "member@example.com", user_hash, "Member", .None, false, false, now)?
+
+            let admin_login = http.call(
+                .Post,
+                "/api/v1/token/pair",
+                json_headers(),
+                "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}",
+            )
+            assert admin_login.status == 200u16
+            let admin_tok = expect_field_str(body_str(admin_login)?, "access")?
+
+            let member_login = http.call(
+                .Post,
+                "/api/v1/token/pair",
+                json_headers(),
+                "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}",
+            )
+            assert member_login.status == 200u16
+            let member_body = body_str(member_login)?
+            let member_tok = expect_field_str(member_body, "access")?
+            let member_ref = expect_field_str(member_body, "refresh")?
+
+            // Non-admin receives 403 on admin routes
+            let forbidden = http.call(.Get, "/api/v1/admin/users", json_headers(member_tok))
+            assert forbidden.status == 403u16
+
+            // Admin lists & filters
+            let list_resp = http.call(.Get, "/api/v1/admin/users?q=member&is_active=true", json_headers(admin_tok))
+            assert list_resp.status == 200u16
+            let list_body = body_str(list_resp)?
+            assert list_body.contains("\"total\":1")
+            assert list_body.contains("member@example.com")
+
+            // Self-modification & self-delete protections
+            let self_demote = http.call(
+                .Patch,
+                "/api/v1/admin/users/${admin.id}",
+                json_headers(admin_tok),
+                "{\"is_staff\":false}",
+            )
+            assert self_demote.status == 400u16
+
+            let self_del = http.call(.Delete, "/api/v1/admin/users/${admin.id}", json_headers(admin_tok))
+            assert self_del.status == 400u16
+
+            // Admin deactivates member -> member /me fails 401
+            let deact = http.call(
+                .Patch,
+                "/api/v1/admin/users/${member.id}",
+                json_headers(admin_tok),
+                "{\"is_active\":false,\"name\":\"Member Inactive\"}",
+            )
+            assert deact.status == 200u16
+            assert body_str(deact)?.contains("\"is_active\":false")
+
+            let inactive_me = http.call(.Get, "/api/v1/auth/me", json_headers(member_tok))
+            assert inactive_me.status == 401u16
+
+            // Reactivate + reset password + revoke sessions
+            let react = http.call(
+                .Patch,
+                "/api/v1/admin/users/${member.id}",
+                json_headers(admin_tok),
+                "{\"is_active\":true}",
+            )
+            assert react.status == 200u16
+
+            let admin_reset = http.call(
+                .Post,
+                "/api/v1/admin/users/${member.id}/reset-password",
+                json_headers(admin_tok),
+                "{\"new_password\":\"AdminReset#2026\",\"revoke_sessions\":true}",
+            )
+            assert admin_reset.status == 200u16
+
+            let old_ref_check = http.call(
+                .Post,
+                "/api/v1/token/verify",
+                json_headers(),
+                "{\"token\":\"${member_ref}\"}",
+            )
+            assert old_ref_check.status == 401u16
+
+            let new_member_login = http.call(
+                .Post,
+                "/api/v1/auth/login",
+                json_headers(),
+                "{\"email\":\"member@example.com\",\"password\":\"AdminReset#2026\"}",
+            )
+            assert new_member_login.status == 200u16
+
+            let revoke_resp = http.call(
+                .Post,
+                "/api/v1/admin/users/${member.id}/revoke-sessions",
+                json_headers(admin_tok),
+            )
+            assert revoke_resp.status == 200u16
+            assert body_str(revoke_resp)?.contains("\"revoked_count\":1")
+
+            let del_resp = http.call(.Delete, "/api/v1/admin/users/${member.id}", json_headers(admin_tok))
+            assert del_resp.status == 204u16
+
+            let after_del = http.call(.Get, "/api/v1/admin/users/${member.id}", json_headers(admin_tok))
+            assert after_del.status == 404u16
+        }
+    }
+}

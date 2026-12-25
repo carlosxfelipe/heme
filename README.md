@@ -19,8 +19,10 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 - **Declarative typed routes** via `@derive(http.Api)`
 - **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)`
 - **Compile-time DTO validation** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `nested`, `422` JSON responses)
+- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `AuthGuard` / `AuthGuardApp`, `bearer_token`) and OpenAPI `bearerAuth` (`bearer_auth`, `OperationDoc.secured`)
 - **Scalar API Reference** at `/docs` with SRI, CSP, and security headers
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
+- **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC, and Scalar docs
 
 ## Workspace Structure
 
@@ -33,20 +35,19 @@ heme/
 │   ├── schema_tests.blood
 │   ├── validate.blood           # @derive(Validate) compile-time DTO validator (422 JSON)
 │   ├── validate_tests.blood
-│   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + SchemaRegistry)
+│   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood
-│   └── docs.blood               # Reusable DocsApp middleware wrapping any http.App
+│   ├── docs.blood               # Reusable DocsApp middleware wrapping any http.App
+│   └── middleware.blood         # SecurityHeadersApp, RequestIdApp, AuthGuard/AuthGuardApp, bearer_token
 └── examples/
-    └── todos/                   # Standalone example package (`heme_todos`)
-        ├── package.blood
-        ├── todos.blood          # TodosApi service, DTOs, TodosInMemory, todos_openapi_json()
-        ├── main.blood           # Server entrypoint on port 3000
-        ├── openapi_tests.blood
-        └── todos_tests.blood
+    ├── todos/                   # Todo List CRUD example (`heme_todos`, port 3000)
+    └── auth/                    # JWT, Argon2id, OTP reset & Admin RBAC example (`heme_auth`, port 8000)
 ```
 
-## Run the Example
+## Run the Examples
+
+### Todos API (`examples/todos`)
 
 ```sh
 cd heme
@@ -57,6 +58,19 @@ Then open:
 - Scalar UI: `http://127.0.0.1:3000/` (redirects to `/docs`)
 - OpenAPI 3.1 JSON: `http://127.0.0.1:3000/openapi.json`
 
+### Auth & RBAC API (`examples/auth`)
+
+```sh
+cd heme
+blood run auth_example.main
+```
+
+Then open:
+- Scalar UI: `http://127.0.0.1:8000/api/v1/docs`
+- OpenAPI 3.1 JSON: `http://127.0.0.1:8000/api/v1/openapi.json`
+
+> **Pre-alpha notice:** Blood `0.0.23` (`std.crypto` and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
+
 ## Check, Lint, Test & Build
 
 ```sh
@@ -64,6 +78,7 @@ blood check
 blood lint
 blood test
 blood build todos_example.main -o ./heme-todos
+blood build auth_example.main -o ./heme-auth
 ```
 
 ## Benchmark (Heme vs. Golang)

@@ -13,11 +13,13 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | --- | --- |
 | `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`) |
 | `src/validate.blood` | Compile-time `@derive(heme.Validate)` DTO validator (`422` JSON errors) |
-| `src/openapi.blood` | OpenAPI 3.1.0 generator (`http.ApiContract` + `SchemaRegistry`) |
+| `src/openapi.blood` | OpenAPI 3.1.0 generator (`http.ApiContract` + `bearerAuth` + `SchemaRegistry`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, SRI, CSP, and security headers |
 | `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json`, CORS) |
-| `src/*_tests.blood` | Unit tests for schema derivation and Scalar rendering/headers |
+| `src/middleware.blood` | `SecurityHeadersApp`, `RequestIdApp`, `AuthGuard`/`AuthGuardApp`, `bearer_token` |
+| `src/*_tests.blood` | Unit tests for schema derivation, validation, and Scalar rendering/headers |
 | `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `main.blood`, tests) |
+| `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API & tests) |
 | `package.blood`, `workspace.blood` | Library and workspace manifests (`src: "src"`, `members: [".", "examples/*"]`) |
 
 ## Commands
@@ -27,7 +29,9 @@ blood check                         # types, ownership, and effect checks across
 blood lint                          # static lint checks
 blood test                          # unit and zero-socket loopback tests
 blood run todos_example.main        # start the Todo API example on :3000
+blood run auth_example.main         # start the Auth API example on :8000
 blood build todos_example.main      # compile native release binary
+blood build auth_example.main       # compile auth example binary
 ```
 
 ## Rules that are easy to get wrong

@@ -1,0 +1,672 @@
+/// Auth, Token, Admin, and System endpoints (`@derive(http.Api)`), `AuthGuard` middleware,
+/// `AuthMailer` service, and OpenAPI 3.1 + Scalar builder for `examples/auth`.
+namespace auth_example
+
+pub const OTP_TTL_S: i64 = 900i64
+pub const OTP_MAX_ATTEMPTS: i64 = 5i64
+
+/// Runtime configuration service for JWT, password hashing, and dummy timing mitigation.
+pub service AuthRuntime {
+    fn jwt_cfg() -> JwtConfig
+    fn pw_cfg() -> PasswordConfig
+    fn dummy_hash() -> str
+}
+
+pub layer AuthRuntimeLive(jwt_cfg: JwtConfig, pw_cfg: PasswordConfig, dummy_hash: str): AuthRuntime {
+    fn jwt_cfg() -> JwtConfig { jwt_cfg.clone() }
+    fn pw_cfg() -> PasswordConfig { pw_cfg }
+    fn dummy_hash() -> str { dummy_hash.clone() }
+}
+
+/// Outbound OTP delivery service (console in `main`, in-memory capture in tests).
+pub service AuthMailer {
+    fn send_otp(email: str, otp: str)
+}
+
+pub layer ConsoleMailer: AuthMailer needs { std.sys.Stdio } {
+    fn send_otp(email: str, otp: str) {
+        std.sys.Stdio.eprintln("[auth-mailer] password reset OTP for ${email}: ${otp}")
+    }
+}
+
+// ── AuthGuard middleware implementation ─────────────────────────────────────────────────────
+
+priv fn is_public_auth_path(path: [u8]) -> bool {
+    let s: str = match (try std.text.from_utf8_slice(path)) {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if s == "/" || s == "/api/health" || s == "/api/v1/docs" || s == "/api/v1/openapi.json"
+        || s == "/api/v1/core/ping" {
+        return true
+    }
+    if s.starts_with("/api/v1/token/") {
+        return true
+    }
+    s == "/api/v1/auth/register"
+        || s == "/api/v1/auth/login"
+        || s == "/api/v1/auth/forgot-password"
+        || s == "/api/v1/auth/reset-password"
+        || s == "/api/v1/auth/refresh"
+        || s == "/api/v1/auth/logout"
+}
+
+priv fn is_admin_path(path: [u8]) -> bool {
+    match (try std.text.from_utf8_slice(path)) {
+        .Ok(s) => s == "/api/v1/admin/users" || s.starts_with("/api/v1/admin/users/"),
+        .Err(_) => false,
+    }
+}
+
+priv fn authenticate_bearer(token: str) -> UserRecord
+    needs { AuthRuntime, AuthStore, std.sys.Clock } fails { http.Answered } {
+    let claims = try { parse_access_token(AuthRuntime.jwt_cfg(), token)? } catch {
+        _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired access token.")?,
+    }
+    let user = try { AuthStore.get_user_by_id(claims.user_id)? } catch {
+        StoreError.NotFound => fail_api<UserRecord>(401u16, "INVALID_TOKEN", "User not found or inactive.")?,
+        _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to verify authentication.")?,
+    }
+    if !user.is_active {
+        fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
+    }
+    user
+}
+
+/// Enforces Bearer JWT authentication on protected routes and staff/superuser access on `/admin/*`.
+pub layer JwtAuthGuard: heme.AuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock } {
+    fn check_request(req: http.Request) -> Option<http.Response> {
+        if req.match_status != 200u16 || req.method() is .Options {
+            return .None
+        }
+        let path = req.path()
+        if is_public_auth_path(path) {
+            return .None
+        }
+        let token = match heme.bearer_token(req) {
+            .Some(t) => t,
+            .None => return .Some(api_err_resp(401u16, "UNAUTHORIZED", "Authentication credentials were not provided.")),
+        }
+        let user = try { authenticate_bearer(token)? } catch {
+            http.Answered { answer } => return .Some(answer),
+        }
+        if is_admin_path(path) && !user.is_staff && !user.is_superuser {
+            return .Some(api_err_resp(403u16, "FORBIDDEN", "Administrator privileges required."))
+        }
+        .None
+    }
+}
+
+// ── Shared Auth business logic ──────────────────────────────────────────────────────────────
+
+priv fn authenticate_credentials(email_raw: str, password: str) -> UserRecord
+    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random } fails { http.Answered } {
+    let email = normalize_email(email_raw)
+    let user = try { AuthStore.get_user_by_email(email)? } catch {
+        StoreError.NotFound => {
+            dummy_verify(password, AuthRuntime.dummy_hash())
+            fail_api<UserRecord>(401u16, "INVALID_CREDENTIALS", "Invalid email or password.")?
+        },
+        _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Authentication failed.")?,
+    }
+    if !user.is_active {
+        fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
+    }
+    let ok = try { verify_password(password, user.password_hash)? } catch {
+        SecurityError.CryptoFailed { .. } | SecurityError.WeakPassword { .. } | SecurityError.InvalidToken => false,
+    }
+    if !ok {
+        fail_api<()>(401u16, "INVALID_CREDENTIALS", "Invalid email or password.")?
+    }
+    let now = now_unix_s()
+    if needs_rehash(user.password_hash) {
+        if (try hash_password(password, AuthRuntime.pw_cfg())) is .Ok(upgraded) {
+            try { AuthStore.update_password(user.id, upgraded, now)? } catch {
+                _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to upgrade password hash.")?,
+            }
+        }
+    }
+    try { AuthStore.update_last_login(user.id, now)? } catch {
+        _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to update last login.")?,
+    }
+    user
+}
+
+priv fn issue_and_persist_tokens(user: UserRecord) -> TokenPair
+    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random } fails { http.Answered } {
+    let pair = try { issue_token_pair(AuthRuntime.jwt_cfg(), user.id, user.email)? } catch {
+        _ => fail_api<TokenPair>(500u16, "INTERNAL_ERROR", "Failed to issue JWT tokens.")?,
+    }
+    let now = now_unix_s()
+    try { AuthStore.save_refresh_token(pair.refresh_jti, user.id, pair.refresh_expires_at, now)? } catch {
+        _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to persist refresh token.")?,
+    }
+    pair
+}
+
+priv fn rotate_refresh_token(refresh_token: str) -> TokenPairOut
+    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random } fails { http.Answered } {
+    let claims = try { parse_refresh_token(AuthRuntime.jwt_cfg(), refresh_token)? } catch {
+        _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired refresh token.")?,
+    }
+    let now = now_unix_s()
+    let active = try { AuthStore.is_refresh_token_active(claims.jti, now)? } catch {
+        StoreError.NotFound => false,
+        StoreError.Conflict | StoreError.Io { .. } => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to verify refresh token.")?,
+    }
+    if !active {
+        fail_api<()>(401u16, "INVALID_TOKEN", "Refresh token revoked or expired.")?
+    }
+    let user = try { AuthStore.get_user_by_id(claims.user_id)? } catch {
+        StoreError.NotFound => fail_api<UserRecord>(401u16, "INVALID_TOKEN", "User not found.")?,
+        _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to load user.")?,
+    }
+    if !user.is_active {
+        fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
+    }
+    let _ = try { AuthStore.revoke_refresh_token(claims.jti, now)? } catch {
+        _ => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to revoke refresh token.")?,
+    }
+    let pair = issue_and_persist_tokens(user)?
+    TokenPairOut { access: pair.access, refresh: pair.refresh }
+}
+
+priv fn check_password_strength(pw: str) fails { http.Answered } {
+    try { validate_password(pw)? } catch {
+        SecurityError.WeakPassword { message } => fail_api<()>(422u16, "VALIDATION_ERROR", message)?,
+        _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Password validation failed.")?,
+    }
+}
+
+priv fn extract_bearer_or_401(header: str) -> str fails { http.Answered } {
+    let trimmed = header.trim()
+    if trimmed.len() <= 7u64 {
+        fail_api<()>(401u16, "UNAUTHORIZED", "Missing Bearer token.")?
+    }
+    let prefix = trimmed[0u64..7u64]
+    if !prefix.eq_ignore_ascii_case("Bearer ") {
+        fail_api<()>(401u16, "INVALID_TOKEN", "Authorization header must use Bearer <token>.")?
+    }
+    let tok = trimmed[7u64..].trim()
+    if tok.is_empty() {
+        fail_api<()>(401u16, "INVALID_TOKEN", "Authorization token is empty.")?
+    }
+    tok
+}
+
+priv fn raw_json_has_field(raw: [u8], key: str) -> (bool, bool) fails { http.Answered } {
+    let doc = try { std.json.Doc.parse_bytes(raw)? } catch {
+        std.json.Bad { .. } => fail_api<std.json.Doc>(422u16, "VALIDATION_ERROR", "Malformed JSON body.")?,
+    }
+    match doc.root().get(key) {
+        .Some(node) => (true, node.is_null()),
+        .None => (false, false),
+    }
+}
+
+// ── @derive(http.Api) Service ───────────────────────────────────────────────────────────────
+
+@derive(http.Api)
+@http.Api(description: "Auth, JWT rotation/blacklist, password reset OTP, and Admin user management API.")
+pub service AuthApi {
+    /// Global health check
+    @http.get(path: "/api/health", public: true)
+    fn health() -> HealthOut
+
+    /// Ping endpoint
+    @http.get(path: "/api/v1/core/ping", public: true)
+    fn ping() -> PingOut
+
+    /// Issue JWT access and refresh token pair
+    @http.post(path: "/api/v1/token/pair", public: true)
+    @http.body(input)
+    fn token_pair(input: LoginIn) -> TokenPairOut fails { http.Answered }
+
+    /// Refresh JWT token pair (rotates refresh token)
+    @http.post(path: "/api/v1/token/refresh", public: true)
+    @http.body(input)
+    fn token_refresh(input: RefreshIn) -> TokenPairOut fails { http.Answered }
+
+    /// Verify JWT token validity and revocation status
+    @http.post(path: "/api/v1/token/verify", public: true)
+    @http.body(input)
+    fn token_verify(input: VerifyTokenIn) -> () fails { http.Answered }
+
+    /// Register a new account
+    @http.post(path: "/api/v1/auth/register", status: 201, public: true)
+    @http.body(input)
+    fn register(input: RegisterIn) -> AuthSessionOut fails { http.Answered }
+
+    /// Login with email and password
+    @http.post(path: "/api/v1/auth/login", public: true)
+    @http.body(input)
+    fn login(input: LoginIn) -> AuthSessionOut fails { http.Answered }
+
+    /// Request 6-digit password reset OTP
+    @http.post(path: "/api/v1/auth/forgot-password", public: true)
+    @http.body(input)
+    fn forgot_password(input: ForgotPasswordIn) -> MessageOut fails { http.Answered }
+
+    /// Reset password with 6-digit OTP and revoke all sessions
+    @http.post(path: "/api/v1/auth/reset-password", public: true)
+    @http.body(input)
+    fn reset_password(input: ResetPasswordIn) -> MessageOut fails { http.Answered }
+
+    /// Refresh access token and rotate refresh token
+    @http.post(path: "/api/v1/auth/refresh", public: true)
+    @http.body(input)
+    fn refresh(input: RefreshIn) -> TokenPairOut fails { http.Answered }
+
+    /// Logout and revoke refresh token
+    @http.post(path: "/api/v1/auth/logout", public: true)
+    @http.body(input)
+    fn logout(input: RefreshIn) -> MessageOut fails { http.Answered }
+
+    /// Get authenticated user profile
+    @http.get(path: "/api/v1/auth/me")
+    @http.headers(authorization: "Authorization")
+    fn me(authorization: str) -> UserOut fails { http.Answered }
+
+    /// Partially update authenticated user profile
+    @http.patch(path: "/api/v1/auth/me")
+    @http.headers(authorization: "Authorization")
+    @http.raw_body(raw)
+    @http.body(input)
+    fn update_me(authorization: str, raw: [u8], input: UpdateMeIn) -> UserOut fails { http.Answered }
+
+    /// List users (admin)
+    @http.get(path: "/api/v1/admin/users")
+    @http.query_struct(filter)
+    fn admin_list_users(filter: AdminListQuery) -> AdminUserListOut fails { http.Answered }
+
+    /// Get user details (admin)
+    @http.get(path: "/api/v1/admin/users/{user_id}")
+    fn admin_get_user(user_id: str) -> AdminUserOut fails { http.Answered }
+
+    /// Update user profile and permissions (admin)
+    @http.patch(path: "/api/v1/admin/users/{user_id}")
+    @http.headers(authorization: "Authorization")
+    @http.raw_body(raw)
+    @http.body(input)
+    fn admin_update_user(
+        authorization: str,
+        user_id: str,
+        raw: [u8],
+        input: AdminUpdateUserIn,
+    ) -> AdminUserOut fails { http.Answered }
+
+    /// Reset user password (admin)
+    @http.post(path: "/api/v1/admin/users/{user_id}/reset-password")
+    @http.body(input)
+    fn admin_reset_password(user_id: str, input: AdminResetPasswordIn) -> MessageOut fails { http.Answered }
+
+    /// Revoke all refresh tokens of a user (admin)
+    @http.post(path: "/api/v1/admin/users/{user_id}/revoke-sessions")
+    fn admin_revoke_sessions(user_id: str) -> RevokeSessionsOut fails { http.Answered }
+
+    /// Delete a user (admin)
+    @http.delete(path: "/api/v1/admin/users/{user_id}", status: 204)
+    @http.headers(authorization: "Authorization")
+    fn admin_delete_user(authorization: str, user_id: str) -> () fails { http.Answered }
+}
+
+pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.sys.Clock, std.sys.Random } {
+    fn health() -> HealthOut { HealthOut { status: "ok" } }
+
+    fn ping() -> PingOut { PingOut { ping: "pong" } }
+
+    fn token_pair(input: LoginIn) -> TokenPairOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let user = authenticate_credentials(input.email, input.password)?
+        let pair = issue_and_persist_tokens(user)?
+        TokenPairOut { access: pair.access, refresh: pair.refresh }
+    }
+
+    fn token_refresh(input: RefreshIn) -> TokenPairOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        rotate_refresh_token(input.refresh)?
+    }
+
+    fn token_verify(input: VerifyTokenIn) -> () fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let claims = try { verify_any_token(AuthRuntime.jwt_cfg(), input.token)? } catch {
+            _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired token.")?,
+        }
+        if claims.token_type == "refresh" {
+            let active = try { AuthStore.is_refresh_token_active(claims.jti, now_unix_s())? } catch {
+                StoreError.NotFound => false,
+                StoreError.Conflict | StoreError.Io { .. } => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to verify refresh token.")?,
+            }
+            if !active {
+                fail_api<()>(401u16, "INVALID_TOKEN", "Refresh token revoked or expired.")?
+            }
+        }
+    }
+
+    fn register(input: RegisterIn) -> AuthSessionOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        check_password_strength(input.password)?
+        let email = normalize_email(input.email)
+        let clean_name = input.name.trim()
+        let birth = validate_birth_date_opt(input.birth_date)?
+        let pw_hash = try { hash_password(input.password, AuthRuntime.pw_cfg())? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
+        }
+        let uid = try { generate_uuid_v4()? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to generate user ID.")?,
+        }
+        let now = now_unix_s()
+        let user = try { AuthStore.create_user(uid, email, pw_hash, clean_name, birth, false, false, now)? } catch {
+            StoreError.Conflict => fail_api<UserRecord>(409u16, "EMAIL_IN_USE", "Email is already registered.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to create account.")?,
+        }
+        let pair = issue_and_persist_tokens(user)?
+        AuthSessionOut {
+            access: pair.access,
+            refresh: pair.refresh,
+            user: to_user_out(user),
+        }
+    }
+
+    fn login(input: LoginIn) -> AuthSessionOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let user = authenticate_credentials(input.email, input.password)?
+        let pair = issue_and_persist_tokens(user)?
+        AuthSessionOut {
+            access: pair.access,
+            refresh: pair.refresh,
+            user: to_user_out(user),
+        }
+    }
+
+    fn forgot_password(input: ForgotPasswordIn) -> MessageOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let email = normalize_email(input.email)
+        let generic = "If an account exists for this email, a 6-digit verification code has been sent."
+        let user = try { AuthStore.get_user_by_email(email)? } catch {
+            StoreError.NotFound => return MessageOut { detail: generic },
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to process request.")?,
+        }
+        if !user.is_active {
+            return MessageOut { detail: generic }
+        }
+        let now = now_unix_s()
+        try { AuthStore.invalidate_user_otps(user.id, now)? } catch {
+            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to invalidate previous OTPs.")?,
+        }
+        let otp = try { generate_otp_6()? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to generate OTP.")?,
+        }
+        let otp_hash = try { hash_password(otp, AuthRuntime.pw_cfg())? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash OTP.")?,
+        }
+        let otp_id = try { generate_uuid_v4()? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to generate OTP ID.")?,
+        }
+        try { AuthStore.create_otp(otp_id, user.id, otp_hash, now + OTP_TTL_S, now)? } catch {
+            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to store OTP.")?,
+        }
+        AuthMailer.send_otp(email, otp)
+        MessageOut { detail: generic }
+    }
+
+    fn reset_password(input: ResetPasswordIn) -> MessageOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        if !is_six_digits(input.otp) {
+            fail_api<()>(400u16, "INVALID_OTP", "OTP must be a 6-digit code.")?
+        }
+        check_password_strength(input.new_password)?
+        let email = normalize_email(input.email)
+        let user = try { AuthStore.get_user_by_email(email)? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to reset password.")?,
+        }
+        let now = now_unix_s()
+        let otp_rec = try { AuthStore.get_latest_active_otp(user.id, now)? } catch {
+            StoreError.NotFound => fail_api<OtpRecord>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?,
+            _ => fail_api<OtpRecord>(500u16, "INTERNAL_ERROR", "Failed to verify OTP.")?,
+        }
+        if otp_rec.attempts >= OTP_MAX_ATTEMPTS {
+            fail_api<()>(400u16, "OTP_ATTEMPTS_EXCEEDED", "Maximum OTP attempts exceeded.")?
+        }
+        let matched = try { verify_password(input.otp, otp_rec.code_hash)? } catch {
+            SecurityError.CryptoFailed { .. } | SecurityError.WeakPassword { .. } | SecurityError.InvalidToken => false,
+        }
+        if !matched {
+            try { AuthStore.increment_otp_attempts(otp_rec.id)? } catch {
+                _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to record OTP attempt.")?,
+            }
+            fail_api<()>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?
+        }
+        let new_hash = try { hash_password(input.new_password, AuthRuntime.pw_cfg())? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
+        }
+        try { AuthStore.mark_otp_used(otp_rec.id, now)? } catch {
+            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to consume OTP.")?,
+        }
+        try { AuthStore.update_password(user.id, new_hash, now)? } catch {
+            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to update password.")?,
+        }
+        let _ = try { AuthStore.revoke_all_user_tokens(user.id, now)? } catch {
+            _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
+        }
+        MessageOut { detail: "Password updated and existing sessions revoked." }
+    }
+
+    fn refresh(input: RefreshIn) -> TokenPairOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        rotate_refresh_token(input.refresh)?
+    }
+
+    fn logout(input: RefreshIn) -> MessageOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        if (try parse_refresh_token(AuthRuntime.jwt_cfg(), input.refresh)) is .Ok(claims) {
+            let _ = try { AuthStore.revoke_refresh_token(claims.jti, now_unix_s())? } catch {
+                _ => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to revoke session.")?,
+            }
+        }
+        MessageOut { detail: "Logged out." }
+    }
+
+    fn me(authorization: str) -> UserOut fails { http.Answered } {
+        let token = extract_bearer_or_401(authorization)?
+        let user = authenticate_bearer(token)?
+        to_user_out(user)
+    }
+
+    fn update_me(authorization: str, raw: [u8], input: UpdateMeIn) -> UserOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let token = extract_bearer_or_401(authorization)?
+        let user = authenticate_bearer(token)?
+        let (bd_present, bd_is_null) = raw_json_has_field(raw, "birth_date")?
+        let next_birth: Option<str> = if bd_present && !bd_is_null {
+            validate_birth_date_opt(input.birth_date)?
+        } else {
+            .None
+        }
+        let next_name: Option<str> = match input.name {
+            .Some(n) => .Some(n.trim()),
+            .None => .None,
+        }
+        let updated = try { AuthStore.update_user_fields(
+            user.id, next_name, bd_present, next_birth, .None, .None, .None, now_unix_s(),
+        )? } catch {
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to update profile.")?,
+        }
+        to_user_out(updated)
+    }
+
+    fn admin_list_users(filter: AdminListQuery) -> AdminUserListOut fails { http.Answered } {
+        let safe_limit: u64 = if filter.limit == 0u64 { 20u64 } else if filter.limit > 100u64 { 100u64 } else { filter.limit }
+        let q_str: str = match filter.q {
+            .Some(q) => q.clone(),
+            .None => "",
+        }
+        let params = ListUsersQueryParams {
+            q: q_str,
+            is_active: filter.is_active,
+            is_staff: filter.is_staff,
+            is_superuser: filter.is_superuser,
+            limit: safe_limit,
+            offset: filter.offset,
+        }
+        let (rows, total) = try { AuthStore.list_users(params)? } catch {
+            _ => fail_api<(Vec<UserRecord>, u64)>(500u16, "INTERNAL_ERROR", "Failed to list users.")?,
+        }
+        let items: Vec<AdminUserOut> = [to_admin_user_out(u) for u in rows]
+        AdminUserListOut { total, limit: safe_limit, offset: filter.offset, items }
+    }
+
+    fn admin_get_user(user_id: str) -> AdminUserOut fails { http.Answered } {
+        let user = try { AuthStore.get_user_by_id(user_id)? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to load user.")?,
+        }
+        to_admin_user_out(user)
+    }
+
+    fn admin_update_user(
+        authorization: str,
+        user_id: str,
+        raw: [u8],
+        input: AdminUpdateUserIn,
+    ) -> AdminUserOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let token = extract_bearer_or_401(authorization)?
+        let actor = authenticate_bearer(token)?
+        if user_id == actor.id {
+            if input.is_active == .Some(false)
+                || input.is_staff == .Some(false)
+                || input.is_superuser == .Some(false) {
+                fail_api<()>(400u16, "SELF_MODIFICATION_NOT_ALLOWED", "Cannot remove your own admin access.")?
+            }
+        }
+        let (bd_present, bd_is_null) = raw_json_has_field(raw, "birth_date")?
+        let next_birth: Option<str> = if bd_present && !bd_is_null {
+            validate_birth_date_opt(input.birth_date)?
+        } else {
+            .None
+        }
+        let next_name: Option<str> = match input.name {
+            .Some(n) => .Some(n.trim()),
+            .None => .None,
+        }
+        let updated = try { AuthStore.update_user_fields(
+            user_id,
+            next_name,
+            bd_present,
+            next_birth,
+            input.is_active,
+            input.is_staff,
+            input.is_superuser,
+            now_unix_s(),
+        )? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to update user.")?,
+        }
+        to_admin_user_out(updated)
+    }
+
+    fn admin_reset_password(user_id: str, input: AdminResetPasswordIn) -> MessageOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        check_password_strength(input.new_password)?
+        let _ = try { AuthStore.get_user_by_id(user_id)? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to find user.")?,
+        }
+        let new_hash = try { hash_password(input.new_password, AuthRuntime.pw_cfg())? } catch {
+            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
+        }
+        let now = now_unix_s()
+        try { AuthStore.update_password(user_id, new_hash, now)? } catch {
+            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to update password.")?,
+        }
+        if input.revoke_sessions {
+            let _ = try { AuthStore.revoke_all_user_tokens(user_id, now)? } catch {
+                _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
+            }
+        }
+        MessageOut { detail: "Password updated." }
+    }
+
+    fn admin_revoke_sessions(user_id: str) -> RevokeSessionsOut fails { http.Answered } {
+        let _ = try { AuthStore.get_user_by_id(user_id)? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to find user.")?,
+        }
+        let count = try { AuthStore.revoke_all_user_tokens(user_id, now_unix_s())? } catch {
+            _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
+        }
+        RevokeSessionsOut { revoked_count: count, detail: "Sessions revoked." }
+    }
+
+    fn admin_delete_user(authorization: str, user_id: str) -> () fails { http.Answered } {
+        let token = extract_bearer_or_401(authorization)?
+        let actor = authenticate_bearer(token)?
+        if user_id == actor.id {
+            fail_api<()>(400u16, "SELF_DELETE_NOT_ALLOWED", "Administrators cannot delete their own account.")?
+        }
+        try { AuthStore.delete_user(user_id)? } catch {
+            StoreError.NotFound => fail_api<()>(404u16, "USER_NOT_FOUND", "User not found.")?,
+            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to delete user.")?,
+        }
+    }
+}
+
+/// Builds the OpenAPI 3.1.0 specification JSON for `AuthApi`.
+pub fn auth_openapi_json() -> str {
+    let reg = heme.SchemaRegistry.new()
+    reg.add<HealthOut>()
+    reg.add<PingOut>()
+    reg.add<UserOut>()
+    reg.add<TokenPairOut>()
+    reg.add<AuthSessionOut>()
+    reg.add<MessageOut>()
+    reg.add<AdminUserOut>()
+    reg.add<AdminUserListOut>()
+    reg.add<RevokeSessionsOut>()
+    reg.add<ApiErrorBody>()
+    reg.add<RegisterIn>()
+    reg.add<LoginIn>()
+    reg.add<ForgotPasswordIn>()
+    reg.add<ResetPasswordIn>()
+    reg.add<RefreshIn>()
+    reg.add<VerifyTokenIn>()
+    reg.add<UpdateMeIn>()
+    reg.add<AdminListQuery>()
+    reg.add<AdminUpdateUserIn>()
+    reg.add<AdminResetPasswordIn>()
+
+    let cfg = heme.OpenApiConfig {
+        title: "Heme Auth API",
+        version: "1.0.0",
+        description: "JWT HS256 (rotation & blacklist), Argon2id, OTP password reset, and RBAC Admin API in Blood (pre-alpha demo).",
+        server_url: "http://127.0.0.1:8000",
+        server_description: "Local development server",
+        bearer_auth: true,
+    }
+
+    let op_docs: Vec<heme.OperationDoc> = [
+        heme.OperationDoc { operation: "health", tags: ["System"] },
+        heme.OperationDoc { operation: "ping", tags: ["System"] },
+        heme.OperationDoc { operation: "token_pair", tags: ["Token"] },
+        heme.OperationDoc { operation: "token_refresh", tags: ["Token"] },
+        heme.OperationDoc { operation: "token_verify", tags: ["Token"] },
+        heme.OperationDoc { operation: "register", tags: ["Auth"] },
+        heme.OperationDoc { operation: "login", tags: ["Auth"] },
+        heme.OperationDoc { operation: "forgot_password", tags: ["Auth"] },
+        heme.OperationDoc { operation: "reset_password", tags: ["Auth"] },
+        heme.OperationDoc { operation: "refresh", tags: ["Auth"] },
+        heme.OperationDoc { operation: "logout", tags: ["Auth"] },
+        heme.OperationDoc { operation: "me", tags: ["Auth"], secured: true },
+        heme.OperationDoc { operation: "update_me", tags: ["Auth"], secured: true },
+        heme.OperationDoc { operation: "admin_list_users", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc { operation: "admin_get_user", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc { operation: "admin_update_user", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc { operation: "admin_reset_password", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc { operation: "admin_revoke_sessions", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc { operation: "admin_delete_user", tags: ["Admin - Users"], secured: true },
+    ]
+
+    heme.generate_openapi(AuthApi.Http.contract(), cfg, reg, op_docs)
+}

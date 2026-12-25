@@ -7,3 +7,10 @@
 *.o
 *.obj
 /heme
+/heme-todos
+/heme-auth
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3

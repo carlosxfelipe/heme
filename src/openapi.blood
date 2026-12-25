@@ -10,6 +10,7 @@ pub struct OpenApiConfig {
     pub server_url: str = ""
     pub server_description: str = ""
     pub default_tag: str = ""
+    pub bearer_auth: bool = false
 }
 
 /// Optional per-operation metadata override (tags, detailed description, error responses).
@@ -25,6 +26,7 @@ pub struct OperationDoc {
     pub description: str = ""
     pub tags: Vec<str> = []
     pub deprecated: bool = false
+    pub secured: bool = false
     pub errors: Vec<ApiErrorDoc> = []
 }
 
@@ -289,6 +291,13 @@ priv fn oapi_build_operation(
     if doc_override is .Some(d) && d.deprecated {
         op.push("deprecated", std.json.Value.Bool { value: true })
     }
+    if doc_override is .Some(d) && d.secured {
+        let sec_item = std.json.object()
+        let empty_scopes: Vec<std.json.Value> = []
+        sec_item.push("bearerAuth", std.json.Value.List { items: empty_scopes.items })
+        let sec_list: Vec<std.json.Value> = [std.json.ObjectBuilder.finish(move sec_item)]
+        op.push("security", std.json.Value.List { items: sec_list.items })
+    }
 
     let params_list: Vec<std.json.Value> = []
     let body_param: Option<http.ParamContract> = .None
@@ -402,13 +411,24 @@ pub fn generate_openapi(
     }
     root.push("paths", std.json.ObjectBuilder.finish(move paths))
 
-    if !reg.schemas.is_empty() {
-        let schemas_obj = std.json.object()
-        reg.schemas.for_each { k, raw =>
-            schemas_obj.push(k, oapi_parse_json(raw))
-        }
+    if !reg.schemas.is_empty() || cfg.bearer_auth {
         let components = std.json.object()
-        components.push("schemas", std.json.ObjectBuilder.finish(move schemas_obj))
+        if !reg.schemas.is_empty() {
+            let schemas_obj = std.json.object()
+            reg.schemas.for_each { k, raw =>
+                schemas_obj.push(k, oapi_parse_json(raw))
+            }
+            components.push("schemas", std.json.ObjectBuilder.finish(move schemas_obj))
+        }
+        if cfg.bearer_auth {
+            let scheme = std.json.object()
+            scheme.push("type", oapi_str("http"))
+            scheme.push("scheme", oapi_str("bearer"))
+            scheme.push("bearerFormat", oapi_str("JWT"))
+            let schemes = std.json.object()
+            schemes.push("bearerAuth", std.json.ObjectBuilder.finish(move scheme))
+            components.push("securitySchemes", std.json.ObjectBuilder.finish(move schemes))
+        }
         root.push("components", std.json.ObjectBuilder.finish(move components))
     }
 

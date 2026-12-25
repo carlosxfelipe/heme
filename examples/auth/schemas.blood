@@ -1,0 +1,258 @@
+/// Request/response DTOs, error helpers, email/name/date validators, and OpenAPI docs
+/// for `examples/auth`.
+namespace auth_example
+
+/// Uniform error envelope returned across all auth endpoints.
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct ApiErrorBody {
+    pub code: str
+    pub detail: str
+}
+
+pub fn api_err_resp(status: u16, code: str, detail: str) -> http.Response {
+    http.Response.json(status, ApiErrorBody { code: code.clone(), detail: detail.clone() })
+}
+
+pub fn fail_api<T>(status: u16, code: str, detail: str) -> T fails { http.Answered } {
+    fail http.Answered { answer: api_err_resp(status, code, detail) }
+}
+
+// ── Response DTOs ───────────────────────────────────────────────────────────────────────────
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct HealthOut {
+    pub status: str
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct PingOut {
+    pub ping: str
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct UserOut {
+    pub id: str
+    pub email: str
+    pub name: str
+    pub birth_date: Option<str>
+    pub created_at: i64
+    pub updated_at: i64
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct TokenPairOut {
+    pub access: str
+    pub refresh: str
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct AuthSessionOut {
+    pub access: str
+    pub refresh: str
+    pub user: UserOut
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct MessageOut {
+    pub detail: str
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct AdminUserOut {
+    pub id: str
+    pub email: str
+    pub name: str
+    pub birth_date: Option<str>
+    pub created_at: i64
+    pub updated_at: i64
+    pub is_active: bool
+    pub is_staff: bool
+    pub is_superuser: bool
+    pub last_login: Option<i64>
+    pub active_sessions: u64
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct AdminUserListOut {
+    pub total: u64
+    pub limit: u64
+    pub offset: u64
+    pub items: Vec<AdminUserOut>
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct RevokeSessionsOut {
+    pub revoked_count: i64
+    pub detail: str
+}
+
+pub fn to_user_out(u: UserRecord) -> UserOut {
+    UserOut {
+        id: u.id.clone(),
+        email: u.email.clone(),
+        name: u.name.clone(),
+        birth_date: u.birth_date.clone(),
+        created_at: u.created_at,
+        updated_at: u.updated_at,
+    }
+}
+
+pub fn to_admin_user_out(u: UserRecord) -> AdminUserOut {
+    AdminUserOut {
+        id: u.id.clone(),
+        email: u.email.clone(),
+        name: u.name.clone(),
+        birth_date: u.birth_date.clone(),
+        created_at: u.created_at,
+        updated_at: u.updated_at,
+        is_active: u.is_active,
+        is_staff: u.is_staff,
+        is_superuser: u.is_superuser,
+        last_login: u.last_login,
+        active_sessions: u.active_sessions,
+    }
+}
+
+// ── Request DTOs ────────────────────────────────────────────────────────────────────────────
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct RegisterIn {
+    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Validate(non_empty: true, email: true, msg: "Provide a valid email address.")
+    pub email: str
+    @heme.Schema(example: "StrongPass123!")
+    @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
+    pub password: str
+    @heme.Schema(example: "Alice")
+    @heme.Validate(non_empty: true, min_len: 2, max_len: 150)
+    pub name: str
+    @heme.Schema(example: "1996-05-14", format: "date")
+    pub birth_date: Option<str> = .None
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct LoginIn {
+    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Validate(non_empty: true, email: true)
+    pub email: str
+    @heme.Schema(example: "StrongPass123!")
+    @heme.Validate(non_empty: true)
+    pub password: str
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct ForgotPasswordIn {
+    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Validate(non_empty: true, email: true)
+    pub email: str
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct ResetPasswordIn {
+    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Validate(non_empty: true, email: true)
+    pub email: str
+    @heme.Schema(example: "123456")
+    @heme.Validate(non_empty: true, len: 6)
+    pub otp: str
+    @heme.Schema(example: "NewStrongPass456!")
+    @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
+    pub new_password: str
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct RefreshIn {
+    @heme.Validate(non_empty: true)
+    pub refresh: str
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct VerifyTokenIn {
+    @heme.Validate(non_empty: true)
+    pub token: str
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct UpdateMeIn {
+    @heme.Validate(min_len: 2, max_len: 150)
+    pub name: Option<str> = .None
+    @heme.Schema(example: "1996-05-14", format: "date")
+    pub birth_date: Option<str> = .None
+}
+
+@derive(http.Query, heme.Schema)
+pub struct AdminListQuery {
+    pub q: Option<str> = .None
+    pub is_active: Option<bool> = .None
+    pub is_staff: Option<bool> = .None
+    pub is_superuser: Option<bool> = .None
+    pub limit: u64 = 20u64
+    pub offset: u64 = 0u64
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct AdminUpdateUserIn {
+    @heme.Validate(min_len: 2, max_len: 150)
+    pub name: Option<str> = .None
+    pub birth_date: Option<str> = .None
+    pub is_active: Option<bool> = .None
+    pub is_staff: Option<bool> = .None
+    pub is_superuser: Option<bool> = .None
+}
+
+@derive(std.Json, heme.Schema, heme.Validate)
+pub struct AdminResetPasswordIn {
+    @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
+    pub new_password: str
+    pub revoke_sessions: bool = true
+}
+
+// ── Shared normalizers & validators ─────────────────────────────────────────────────────────
+
+pub fn normalize_email(raw: str) -> str {
+    std.text.lower(raw.trim())
+}
+
+pub fn validate_birth_date_opt(raw: Option<str>) -> Option<str> fails { http.Answered } {
+    match raw {
+        .None => .None,
+        .Some(s) => {
+            let trimmed = s.trim()
+            if trimmed.is_empty() {
+                return .None
+            }
+            // Validate YYYY-MM-DD shape and basic calendar bounds.
+            if trimmed.len() != 10u64 || trimmed.byte(4u64) != '-' || trimmed.byte(7u64) != '-' {
+                fail_api<Option<str>>(422u16, "VALIDATION_ERROR", "birth_date must follow YYYY-MM-DD.")?
+            }
+            let year: u64 = try {
+                std.num.parse_u64(trimmed[0u64..4u64])?
+            } catch {
+                _ => fail_api<u64>(422u16, "VALIDATION_ERROR", "Invalid birth_date year.")?,
+            }
+            let month: u64 = try {
+                std.num.parse_u64(trimmed[5u64..7u64])?
+            } catch {
+                _ => fail_api<u64>(422u16, "VALIDATION_ERROR", "Invalid birth_date month.")?,
+            }
+            let day: u64 = try {
+                std.num.parse_u64(trimmed[8u64..10u64])?
+            } catch {
+                _ => fail_api<u64>(422u16, "VALIDATION_ERROR", "Invalid birth_date day.")?,
+            }
+            if year < 1900u64 || year > 2012u64 || month < 1u64 || month > 12u64 || day < 1u64 || day > 31u64 {
+                fail_api<Option<str>>(422u16, "VALIDATION_ERROR", "birth_date out of allowed range (1900-2012).")?
+            }
+            .Some(trimmed)
+        },
+    }
+}
+
+pub fn is_six_digits(s: str) -> bool {
+    if s.len() != 6u64 { return false }
+    for i in 0u64..6u64 {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}

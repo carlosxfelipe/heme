@@ -1,0 +1,65 @@
+/// Server entrypoint for `examples/auth` on port 8000 with Scalar UI at `/api/v1/docs`.
+namespace auth_example
+
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) if !v.trim().is_empty() => v.trim(),
+        _ => fallback,
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreError, SecurityError } {
+    provide { std.sys.Host } {
+        let db_path = env_or("HEME_AUTH_DB", "./heme_auth.db")
+        let secret = env_or("HEME_AUTH_SECRET", DEFAULT_DEV_SECRET)
+        let pw_cfg = PasswordConfig.production()
+        let dummy = hash_password("timing-mitigation-dummy-password", pw_cfg)?
+        let jwt_cfg = JwtConfig { secret }
+        let spec = auth_openapi_json()
+
+        let db = bsqlite.Database.open_rw(db_path)?
+        let _ = match (try init_auth_schema(mut db)) {
+            .Ok(_) => (),
+            .Err(e) => {
+                bsqlite.Database.close(move db)
+                fail e
+            },
+        }
+
+        let docs_opts = heme.DocsOptions {
+            docs_url: "/api/v1/docs",
+            openapi_url: "/api/v1/openapi.json",
+            redirect_root: false,
+            scalar: heme.ScalarConfig {
+                title: "Heme Auth API",
+                theme: .Fastify,
+                layout: .Classic,
+            },
+        }
+
+        provide {
+            AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
+            SqliteAuthStore(move db),
+            ConsoleMailer,
+            AuthApiLive,
+            AuthApi.Http.App,
+            JwtAuthGuard,
+            heme.AuthGuardApp,
+            heme.DocsApp(spec, docs_opts),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+            heme.RequestIdApp,
+        } {
+            let port: u16 = 8000u16
+            let listener = http.listen(port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+
+            std.sys.Stdio.eprintln("Heme Auth listening on http://127.0.0.1:${port}")
+            std.sys.Stdio.eprintln("Scalar Docs:  http://127.0.0.1:${port}/api/v1/docs")
+            std.sys.Stdio.eprintln("OpenAPI Spec: http://127.0.0.1:${port}/api/v1/openapi.json")
+
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        }
+    }
+}
