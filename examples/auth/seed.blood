@@ -1,0 +1,291 @@
+/// CLI seed utility matching `go-huma-auth/cmd/seed`:
+/// `all` (default), `users`, `superuser [--email .. --password .. --name ..]`,
+/// and `set-superuser --email .. [--revoke]`.
+namespace auth_example
+
+@derive(Eq, Show)
+pub enum SeedError {
+    InvalidArgs { message: str },
+}
+
+priv struct DemoSeedUser {
+    pub email: str
+    pub name: str
+    pub birth_date: str
+}
+
+priv fn split_flag_eq(arg: str) -> Option<(str, str)> {
+    match (try arg.find("=")) {
+        .Ok(idx) => .Some((arg[0u64..idx].clone(), arg[idx + 1u64..].clone())),
+        .Err(NotFound {}) => .None,
+    }
+}
+
+priv fn take_flag_value(args: Vec<str>, idx: u64, inline: Option<str>, flag_name: str) -> (str, u64) fails { SeedError } {
+    match inline {
+        .Some(v) => (v.clone(), idx),
+        .None => {
+            if idx + 1u64 >= args.len() {
+                fail SeedError.InvalidArgs { message: "missing value for ${flag_name}" }
+            }
+            (args[idx + 1u64].clone(), idx + 1u64)
+        },
+    }
+}
+
+priv fn ensure_user_seed(
+    email_raw: str,
+    password: str,
+    name: str,
+    birth_date: Option<str>,
+    is_staff: bool,
+    is_superuser: bool,
+    pw_cfg: PasswordConfig,
+) -> bool needs { AuthStore, std.sys.Clock, std.sys.Random } fails { StoreError, SecurityError } {
+    let email = normalize_email(email_raw)
+    let existing = try {
+        let _ = AuthStore.get_user_by_email(email)?
+        true
+    } catch {
+        StoreError.NotFound => false,
+        StoreError.Conflict => fail StoreError.Conflict,
+        StoreError.Io { detail } => fail StoreError.Io { detail },
+    }
+    if existing {
+        return false
+    }
+    let pw_hash = hash_password(password, pw_cfg)?
+    let uid = generate_uuid_v4()?
+    let now = now_unix_s()
+    let _ = AuthStore.create_user(uid, email, pw_hash, name, birth_date, is_staff, is_superuser, now)?
+    true
+}
+
+priv fn seed_demo_users(mut out: Vec<str>, pw_cfg: PasswordConfig)
+    needs { AuthStore, std.sys.Clock, std.sys.Random } fails { StoreError, SecurityError } {
+    let demo: [DemoSeedUser; 2] = [
+        DemoSeedUser { email: "alice@example.com", name: "Alice Silva", birth_date: "1996-05-10" },
+        DemoSeedUser { email: "bob@example.com", name: "Bob Santos", birth_date: "1993-09-21" },
+    ]
+    for item in demo {
+        let created = ensure_user_seed(
+            item.email,
+            "password123",
+            item.name,
+            .Some(item.birth_date),
+            false,
+            false,
+            pw_cfg,
+        )?
+        if created {
+            out.push("created user: ${item.email}")
+        } else {
+            out.push("user already exists: ${item.email}")
+        }
+    }
+}
+
+priv fn seed_superuser_cmd(
+    mut out: Vec<str>,
+    args: Vec<str>,
+    start: u64,
+    pw_cfg: PasswordConfig,
+) needs { AuthStore, std.sys.Clock, std.sys.Random } fails { StoreError, SecurityError, SeedError } {
+    let email = "admin@example.com"
+    let password = "password123"
+    let name = "Admin"
+    let i = start
+    while i < args.len() {
+        let raw = args[i]
+        let (key, inline): (str, Option<str>) = match split_flag_eq(raw) {
+            .Some((k, v)) => (k, .Some(v)),
+            .None => (raw.clone(), .None),
+        }
+        if key == "--email" {
+            let (v, next_i) = take_flag_value(args, i, inline, "--email")?
+            email = v
+            i = next_i
+        } else if key == "--password" {
+            let (v, next_i) = take_flag_value(args, i, inline, "--password")?
+            password = v
+            i = next_i
+        } else if key == "--name" {
+            let (v, next_i) = take_flag_value(args, i, inline, "--name")?
+            name = v
+            i = next_i
+        } else {
+            fail SeedError.InvalidArgs { message: "unknown flag for superuser: ${raw}" }
+        }
+        i += 1u64
+    }
+    let clean_email = normalize_email(email)
+    let created = ensure_user_seed(clean_email, password, name, .None, true, true, pw_cfg)?
+    if created {
+        out.push("created superuser: ${clean_email}")
+    } else {
+        out.push("superuser already exists: ${clean_email}")
+    }
+}
+
+priv fn set_superuser_cmd(mut out: Vec<str>, args: Vec<str>, start: u64)
+    needs { AuthStore, std.sys.Clock } fails { StoreError, SeedError } {
+    let email = ""
+    let revoke = false
+    let i = start
+    while i < args.len() {
+        let raw = args[i]
+        let (key, inline): (str, Option<str>) = match split_flag_eq(raw) {
+            .Some((k, v)) => (k, .Some(v)),
+            .None => (raw.clone(), .None),
+        }
+        if key == "--email" {
+            let (v, next_i) = take_flag_value(args, i, inline, "--email")?
+            email = v
+            i = next_i
+        } else if key == "--revoke" {
+            match inline {
+                .None => revoke = true,
+                .Some("true") | .Some("1") => revoke = true,
+                .Some("false") | .Some("0") => revoke = false,
+                .Some(other) => fail SeedError.InvalidArgs { message: "invalid --revoke value: ${other}" },
+            }
+        } else {
+            fail SeedError.InvalidArgs { message: "unknown flag for set-superuser: ${raw}" }
+        }
+        i += 1u64
+    }
+    let trimmed = normalize_email(email)
+    if trimmed.is_empty() {
+        fail SeedError.InvalidArgs { message: "--email is required" }
+    }
+    let user = AuthStore.get_user_by_email(trimmed)?
+    let grant = !revoke
+    let updated = AuthStore.update_user_fields(
+        user.id,
+        .None,
+        false,
+        .None,
+        .None,
+        .Some(grant),
+        .Some(grant),
+        now_unix_s(),
+    )?
+    if grant {
+        out.push("granted superuser to ${updated.email}")
+    } else {
+        out.push("revoked superuser from ${updated.email}")
+    }
+}
+
+/// Runs the seed subcommand (`all`, `users`, `superuser`, `set-superuser`) against [[AuthStore]].
+pub fn run_seed_command(args: Vec<str>, pw_cfg: PasswordConfig = PasswordConfig.production()) -> Vec<str>
+    needs { AuthStore, std.sys.Clock, std.sys.Random } fails { StoreError, SecurityError, SeedError } {
+    let cmd = "all"
+    let rest_start: u64 = 0u64
+    if args.len() > 0u64 {
+        let first = args[0u64]
+        if !first.is_empty() && first.byte(0u64) != '-' {
+            cmd = first
+            rest_start = 1u64
+        }
+    }
+
+    let log_lines: Vec<str> = []
+    if cmd == "all" {
+        if rest_start < args.len() {
+            fail SeedError.InvalidArgs { message: "unexpected arguments for seed subcommand: all" }
+        }
+        seed_demo_users(mut log_lines, pw_cfg)?
+        seed_superuser_cmd(mut log_lines, [], 0u64, pw_cfg)?
+        return log_lines
+    }
+    if cmd == "users" {
+        if rest_start < args.len() {
+            fail SeedError.InvalidArgs { message: "unexpected arguments for seed subcommand: users" }
+        }
+        seed_demo_users(mut log_lines, pw_cfg)?
+        return log_lines
+    }
+    if cmd == "superuser" {
+        seed_superuser_cmd(mut log_lines, args, rest_start, pw_cfg)?
+        return log_lines
+    }
+    if cmd == "set-superuser" {
+        set_superuser_cmd(mut log_lines, args, rest_start)?
+        return log_lines
+    }
+    fail SeedError.InvalidArgs { message: "unknown subcommand ${cmd} (expected all, users, superuser, set-superuser)" }
+}
+
+/// Executes seed CLI arguments against `db_path` and prints one status line per action.
+pub fn run_seed_cli(args: Vec<str>, db_path: str) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let db = match (try bsqlite.Database.open_rw(db_path)) {
+        .Ok(d) => d,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("error: open sqlite: ${e}")
+            return 1u8
+        },
+    }
+    match (try init_auth_schema(mut db)) {
+        .Ok(_) => (),
+        .Err(e) => {
+            bsqlite.Database.close(move db)
+            std.sys.Stdio.eprintln("error: init schema: ${e}")
+            return 1u8
+        },
+    }
+    provide { SqliteAuthStore(move db) } {
+        let lines = try {
+            run_seed_command(args, PasswordConfig.production())?
+        } catch {
+            StoreError.NotFound => {
+                std.sys.Stdio.eprintln("error: user not found")
+                return 1u8
+            },
+            StoreError.Conflict => {
+                std.sys.Stdio.eprintln("error: email conflict")
+                return 1u8
+            },
+            StoreError.Io { detail } => {
+                std.sys.Stdio.eprintln("error: store: ${detail}")
+                return 1u8
+            },
+            SecurityError.WeakPassword { message } => {
+                std.sys.Stdio.eprintln("error: ${message}")
+                return 1u8
+            },
+            SecurityError.CryptoFailed { detail } => {
+                std.sys.Stdio.eprintln("error: crypto: ${detail}")
+                return 1u8
+            },
+            SecurityError.InvalidToken => {
+                std.sys.Stdio.eprintln("error: invalid token")
+                return 1u8
+            },
+            SeedError.InvalidArgs { message } => {
+                std.sys.Stdio.eprintln("error: ${message}")
+                return 1u8
+            },
+        }
+        for line in lines {
+            match (try std.sys.Stdio.write_out(std.bytes.of_str("${line}\n"))) {
+                .Ok(_) => (),
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("error: ${e}")
+                    return 1u8
+                },
+            }
+        }
+    }
+    0u8
+}
+
+/// Standalone seed entrypoint: `blood run auth_example.seed_main -- [all|users|superuser|set-superuser]`.
+pub fn seed_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let db_path = match std.sys.Env.var("HEME_AUTH_DB") {
+        .Some(v) if !v.trim().is_empty() => v.trim(),
+        _ => "./heme_auth.db",
+    }
+    run_seed_cli(std.os.args(), db_path)
+}

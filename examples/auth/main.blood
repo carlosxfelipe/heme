@@ -11,6 +11,14 @@ priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
 pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreError, SecurityError } {
     provide { std.sys.Host } {
         let db_path = env_or("HEME_AUTH_DB", "./heme_auth.db")
+        let cli_args = std.os.args()
+        if cli_args.len() > 0u64 && cli_args[0u64] == "seed" {
+            let rc = run_seed_cli(cli_args.slice(1u64, cli_args.len()), db_path)
+            if rc != 0u8 {
+                fail StoreError.Io { detail: "seed command failed" }
+            }
+            return
+        }
         let secret = env_or("HEME_AUTH_SECRET", DEFAULT_DEV_SECRET)
         let pw_cfg = PasswordConfig.production()
         let dummy = hash_password("timing-mitigation-dummy-password", pw_cfg)?
@@ -37,6 +45,16 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
             },
         }
 
+        let port_raw = env_or("PORT", "8000")
+        let port_u64 = try { std.num.parse_u64(port_raw)? } catch {
+            std.Malformed { .. } | std.Overflow => 8000u64,
+        }
+        let port: u16 = if port_u64 > 0u64 && port_u64 <= 65535u64 {
+            port_u64.to_u16()
+        } else {
+            8000u16
+        }
+
         provide {
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
@@ -49,7 +67,6 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
         } {
-            let port: u16 = 8000u16
             let listener = http.listen(port)?
             defer { std.sys.Net.close(move listener) ?? () }
             let signals = std.sys.Signals.open([.Int, .Term])?

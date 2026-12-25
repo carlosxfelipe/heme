@@ -527,3 +527,71 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
         }
     }
 }
+
+test "Seed CLI all, users idempotency, superuser flags, and set-superuser promote/revoke" {
+    provide { std.sys.Host } {
+        let pw_cfg = fast_test_pw_cfg()
+        let db = make_test_db()?
+
+        provide { SqliteAuthStore(move db) } {
+            let lines1 = run_seed_command([], pw_cfg)?
+            assert lines1.len() == 3u64
+            assert lines1[0u64] == "created user: alice@example.com"
+            assert lines1[1u64] == "created user: bob@example.com"
+            assert lines1[2u64] == "created superuser: admin@example.com"
+
+            let alice = AuthStore.get_user_by_email("alice@example.com")?
+            assert alice.is_active
+            assert !alice.is_staff
+            assert !alice.is_superuser
+            assert verify_password("password123", alice.password_hash)?
+
+            let admin = AuthStore.get_user_by_email("admin@example.com")?
+            assert admin.is_staff && admin.is_superuser
+
+            let lines2 = run_seed_command(["users"], pw_cfg)?
+            assert lines2.len() == 2u64
+            assert lines2[0u64] == "user already exists: alice@example.com"
+            assert lines2[1u64] == "user already exists: bob@example.com"
+
+            let lines3 = run_seed_command(
+                ["superuser", "--email", "Root@Example.com", "--password", "RootPass#2026", "--name", "Root"],
+                pw_cfg,
+            )?
+            assert lines3[0u64] == "created superuser: root@example.com"
+            let root = AuthStore.get_user_by_email("root@example.com")?
+            assert root.is_staff && root.is_superuser
+            assert verify_password("RootPass#2026", root.password_hash)?
+
+            let lines4 = run_seed_command(["set-superuser", "--email", "alice@example.com"], pw_cfg)?
+            assert lines4[0u64] == "granted superuser to alice@example.com"
+            let alice_promoted = AuthStore.get_user_by_email("alice@example.com")?
+            assert alice_promoted.is_staff && alice_promoted.is_superuser
+
+            let lines5 = run_seed_command(["set-superuser", "--email", "alice@example.com", "--revoke"], pw_cfg)?
+            assert lines5[0u64] == "revoked superuser from alice@example.com"
+            let alice_revoked = AuthStore.get_user_by_email("alice@example.com")?
+            assert !alice_revoked.is_staff && !alice_revoked.is_superuser
+
+            let bad_missing: bool = try {
+                let _ = run_seed_command(["set-superuser"], pw_cfg)?
+                false
+            } catch {
+                SeedError.InvalidArgs { .. } => true,
+                StoreError.NotFound | StoreError.Conflict | StoreError.Io { .. } => false,
+                SecurityError.WeakPassword { .. } | SecurityError.CryptoFailed { .. } | SecurityError.InvalidToken => false,
+            }
+            assert bad_missing
+
+            let bad_cmd: bool = try {
+                let _ = run_seed_command(["nope"], pw_cfg)?
+                false
+            } catch {
+                SeedError.InvalidArgs { .. } => true,
+                StoreError.NotFound | StoreError.Conflict | StoreError.Io { .. } => false,
+                SecurityError.WeakPassword { .. } | SecurityError.CryptoFailed { .. } | SecurityError.InvalidToken => false,
+            }
+            assert bad_cmd
+        }
+    }
+}
