@@ -1,0 +1,233 @@
+/// Scalar API Reference UI renderer and hardened HTTP response handler,
+/// modeled after `gota/scalar`.
+namespace heme
+
+pub const SCALAR_DEFAULT_VERSION: str = "1.76.0"
+pub const SCALAR_DEFAULT_CDN: str = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.76.0/dist/browser/standalone.js"
+pub const SCALAR_DEFAULT_SRI: str = "sha384-oH1C0RwqcwbVXkC+r8A+4qRoyEUQdtxAzOwumkxZtQBBcsy61FOoPt7B50OVJYYQ"
+
+/// Available color themes for Scalar API Reference.
+@derive(Copy, Eq, Show)
+pub enum ScalarTheme {
+    Default,
+    Alternate,
+    Moon,
+    Purple,
+    Solarized,
+    BluePlanet,
+    DeepSpace,
+    Saturn,
+    Kepler,
+    ElysiaJs,
+    Fastify,
+    Mars,
+    Laserwave,
+    None,
+}
+
+pub fn ScalarTheme.as_str(t: ScalarTheme) -> str {
+    match t {
+        .Default => "default",
+        .Alternate => "alternate",
+        .Moon => "moon",
+        .Purple => "purple",
+        .Solarized => "solarized",
+        .BluePlanet => "bluePlanet",
+        .DeepSpace => "deepSpace",
+        .Saturn => "saturn",
+        .Kepler => "kepler",
+        .ElysiaJs => "elysiajs",
+        .Fastify => "fastify",
+        .Mars => "mars",
+        .Laserwave => "laserwave",
+        .None => "none",
+    }
+}
+
+/// Page layout options supported by Scalar API Reference.
+@derive(Copy, Eq, Show)
+pub enum ScalarLayout {
+    Modern,
+    Classic,
+}
+
+pub fn ScalarLayout.as_str(l: ScalarLayout) -> str {
+    match l {
+        .Modern => "modern",
+        .Classic => "classic",
+    }
+}
+
+/// Visual, functional, and security configuration for Scalar API Reference.
+pub struct ScalarConfig {
+    pub title: str = "API Reference"
+    pub spec_url: str = "/openapi.json"
+    pub theme: ScalarTheme = .Default
+    pub layout: ScalarLayout = .Modern
+    pub dark_mode: Option<bool> = .None
+    pub show_sidebar: Option<bool> = .None
+    pub proxy_url: str = ""
+    pub custom_css: str = ""
+    pub search_hot_key: str = ""
+    pub script_url: str = ""
+    pub sri: str = ""
+    /// Empty uses `scalar_csp(...)`; `"-"` omits the CSP header.
+    pub csp: str = ""
+    pub csp_report_only: bool = false
+}
+
+/// Returns the standalone CDN URL for a specific `@scalar/api-reference` version.
+pub fn scalar_cdn_url(version: str) -> str {
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@${version}/dist/browser/standalone.js"
+}
+
+/// Escapes HTML special characters for safe interpolation in text and attributes.
+pub fn escape_html(raw: str) -> str {
+    let out = ""
+    for ch in raw.chars() {
+        match ch {
+            38u32 => out.push("&amp;"),
+            60u32 => out.push("&lt;"),
+            62u32 => out.push("&gt;"),
+            34u32 => out.push("&#34;"),
+            39u32 => out.push("&#39;"),
+            _ => {
+                // Fast ASCII append; non-ASCII preserved via slice fallback below.
+                if ch < 128u32 {
+                    let b: [u8; 1] = [ch.to_u8()]
+                    if (try std.text.from_utf8_slice(b)) is .Ok(s) {
+                        out.push(s)
+                    }
+                }
+            },
+        }
+    }
+    // Preserve full UTF-8 safely when non-ASCII characters exist.
+    if std.text.is_ascii(raw) {
+        return out
+    }
+    raw.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&#34;")
+        .replace("'", "&#39;")
+}
+
+priv fn scalar_options_json(cfg: ScalarConfig) -> str {
+    let opts = std.json.object()
+    opts.push("theme", std.json.Value.Str { value: cfg.theme.as_str() })
+    opts.push("layout", std.json.Value.Str { value: cfg.layout.as_str() })
+    if !cfg.proxy_url.is_empty() {
+        opts.push("proxyUrl", std.json.Value.Str { value: cfg.proxy_url.clone() })
+    }
+    if cfg.dark_mode is .Some(dm) {
+        opts.push("darkMode", std.json.Value.Bool { value: dm })
+    }
+    if cfg.show_sidebar is .Some(sb) {
+        opts.push("showSidebar", std.json.Value.Bool { value: sb })
+    }
+    if !cfg.search_hot_key.is_empty() {
+        opts.push("searchHotKey", std.json.Value.Str { value: cfg.search_hot_key.clone() })
+    }
+    if !cfg.custom_css.is_empty() {
+        opts.push("customCss", std.json.Value.Str { value: cfg.custom_css.clone() })
+    }
+    std.json.encode(std.json.ObjectBuilder.finish(move opts))
+}
+
+/// Renders the standalone HTML document for Scalar API Reference.
+pub fn scalar_render_html(cfg: ScalarConfig) -> str {
+    let title = if cfg.title.is_empty() { "API Reference" } else { cfg.title }
+    let spec_url = if cfg.spec_url.is_empty() { "/openapi.json" } else { cfg.spec_url }
+    let options_json = scalar_options_json(cfg)
+
+    let (script_url, sri) = if cfg.script_url.is_empty() {
+        (SCALAR_DEFAULT_CDN, SCALAR_DEFAULT_SRI)
+    } else {
+        (cfg.script_url.clone(), cfg.sri.clone())
+    }
+
+    let integrity_attr = if !sri.is_empty() {
+        "\n      integrity=\"${escape_html(sri)}\"\n      crossorigin=\"anonymous\""
+    } else {
+        ""
+    }
+
+    """
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <title>${escape_html(title)}</title>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="icon" type="image/svg+xml" href="https://scalar.com/favicon.svg" />
+        <style>
+          body {
+            margin: 0;
+            padding: 0;
+            min-height: 100vh;
+          }
+        </style>
+      </head>
+      <body>
+        <script
+          id="api-reference"
+          data-url="${escape_html(spec_url)}"
+          data-configuration='${escape_html(options_json)}'
+          src="${escape_html(script_url)}"${integrity_attr}>
+        </script>
+      </body>
+    </html>
+    """
+}
+
+priv fn extract_script_origin(script_url: str) -> Option<str> {
+    let scheme_end: u64 = if script_url.starts_with("https://") {
+        8u64
+    } else if script_url.starts_with("http://") {
+        7u64
+    } else {
+        return .None
+    }
+    let rest = script_url[scheme_end..]
+    let host_end: u64 = match (try rest.find("/")) {
+        .Ok(idx) => scheme_end + idx,
+        .Err(_) => script_url.len(),
+    }
+    if host_end <= scheme_end {
+        return .None
+    }
+    .Some(script_url[..host_end].clone())
+}
+
+/// Builds a Scalar-compatible Content-Security-Policy header for `script_url`.
+pub fn scalar_csp(script_url: str) -> str {
+    let effective = if script_url.is_empty() { SCALAR_DEFAULT_CDN } else { script_url }
+    let script_src = "'self'"
+    if extract_script_origin(effective) is .Some(origin) {
+        script_src.push(" ")
+        script_src.push(origin)
+    }
+    "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data: https://fonts.scalar.com; connect-src 'self' https://proxy.scalar.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+/// Builds an HTTP response serving the Scalar UI with security headers.
+pub fn scalar_response(cfg: ScalarConfig) -> http.Response {
+    let html_doc = scalar_render_html(cfg)
+    let resp = http.Response.text(200u16, move html_doc)
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "no-referrer")
+
+    if cfg.csp != "-" {
+        let csp = if cfg.csp.is_empty() { scalar_csp(cfg.script_url) } else { cfg.csp }
+        let hdr_name = if cfg.csp_report_only {
+            "Content-Security-Policy-Report-Only"
+        } else {
+            "Content-Security-Policy"
+        }
+        resp = resp.with_header(hdr_name, csp)
+    }
+    resp
+}

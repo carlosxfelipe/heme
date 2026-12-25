@@ -1,0 +1,41 @@
+namespace heme
+
+@derive(Copy, Schema)
+pub enum SamplePriority {
+    Low,
+    Normal,
+    High,
+}
+
+/// A sample item.
+@derive(Schema)
+pub struct SampleTodo {
+    /// Unique identifier
+    pub id: u64
+    /// Task title
+    @Schema(example: "Buy coffee")
+    pub title: str
+    pub priority: SamplePriority = .Normal
+    pub note: Option<str> = .None
+    pub tags: Vec<str> = []
+}
+
+test "derive Schema generates OpenAPI component schemas with zero duplication" {
+    assert Schema.schema_name<SamplePriority>() == "SamplePriority"
+    let prio_json = Schema.schema_json<SamplePriority>()
+    assert prio_json.contains(r#""type":"string""#)
+    assert prio_json.contains(r#""Low""#)
+    assert prio_json.contains(r#""High""#)
+
+    assert Schema.schema_name<SampleTodo>() == "SampleTodo"
+    let todo_json = Schema.schema_json<SampleTodo>()
+    assert todo_json.contains(r#""description":"A sample item.""#)
+    assert todo_json.contains(r##""$ref":"#/components/schemas/SamplePriority""##)
+    assert todo_json.contains(r#""example":"Buy coffee""#)
+    assert todo_json.contains(r#""required":["id","title"]"#)
+
+    let reg: Map<str, str> = Map.new()
+    Schema.register_schemas<SampleTodo>(mut reg)
+    assert reg.contains("SampleTodo")
+    assert reg.contains("SamplePriority")
+}

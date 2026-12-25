@@ -1,0 +1,64 @@
+/// Reusable `http.App` wrapper layer that mounts `/openapi.json`, Scalar `/docs`,
+/// optional root redirect (`/` -> `/docs`), and CORS headers around any `http.App`.
+namespace heme
+
+priv const DOCS_ROUTE_ROOT: u32 = 2147418113u32
+priv const DOCS_ROUTE_UI: u32 = 2147418114u32
+priv const DOCS_ROUTE_SPEC: u32 = 2147418115u32
+
+/// Options for [[DocsApp]].
+pub struct DocsOptions {
+    pub docs_url: str = "/docs"
+    pub openapi_url: str = "/openapi.json"
+    pub redirect_root: bool = true
+    pub cors: bool = true
+    pub scalar: ScalarConfig = ScalarConfig {}
+}
+
+priv fn apply_cors_headers(move resp: http.Response) -> http.Response {
+    resp.with_header("Access-Control-Allow-Origin", "*")
+        .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+}
+
+/// Middleware layer wrapping an inner `http.App` (for example `TodosApi.Http.App`)
+/// to serve `/openapi.json` and interactive Scalar documentation at `/docs`.
+pub layer DocsApp(openapi_json: str, options: DocsOptions): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        if options.redirect_root {
+            b.add(.Get, "/", DOCS_ROUTE_ROOT)?
+        }
+        b.add(.Get, options.docs_url, DOCS_ROUTE_UI)?
+        b.add(.Get, options.openapi_url, DOCS_ROUTE_SPEC)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == DOCS_ROUTE_ROOT {
+            return http.Response.empty(302u16).with_header("Location", options.docs_url)
+        }
+        if req.route_id() == DOCS_ROUTE_UI {
+            let scalar_cfg = ScalarConfig {
+                spec_url: options.openapi_url.clone(),
+                ..options.scalar.clone()
+            }
+            return scalar_response(scalar_cfg)
+        }
+        if req.route_id() == DOCS_ROUTE_SPEC {
+            return http.Response.text(200u16, openapi_json.clone())
+                .with_content_type("application/json; charset=utf-8")
+                .with_header("X-Content-Type-Options", "nosniff")
+        }
+
+        if options.cors && req.method() is .Options {
+            return apply_cors_headers(http.Response.no_content())
+        }
+
+        let resp = http.App.handle(mut req)
+        if options.cors {
+            apply_cors_headers(move resp)
+        } else {
+            resp
+        }
+    }
+}

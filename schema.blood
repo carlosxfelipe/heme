@@ -1,0 +1,425 @@
+/// Compile-time OpenAPI / JSON Schema derivation (`@derive(Schema)`).
+///
+/// Reads struct fields, enum variants, `Option<T>`, `Vec<T>`, defaults, `///` doc comments,
+/// and optional `@heme.Schema(...)` attributes at compile time via `std.meta`.
+namespace heme
+
+/// Optional metadata accepted on fields/types via `@heme.Schema(...)`.
+pub struct Schema.Attrs {
+    pub doc: str = ""
+    pub example: str = ""
+    pub format: str = ""
+}
+
+/// A type that can describe itself as a JSON Schema / OpenAPI 3.1 schema component.
+@deriver(
+    derive_schema,
+    attrs: Schema.Attrs,
+    uses: [heme.internal.insert_schema],
+)
+pub trait Schema {
+    /// Component name for named structs/enums (empty for inline primitives/containers).
+    fn schema_name() -> str
+    /// Compact JSON Schema object string for this type.
+    fn schema_json() -> str
+    /// Inserts this type's component schema (and any nested named schemas) into `reg`.
+    fn register_schemas(mut reg: Map<str, str>)
+}
+
+/// Inserts `(name, json)` into `reg` when `name` is non-empty and not yet registered.
+pub fn heme.internal.insert_schema(mut reg: Map<str, str>, name: str, json: str) -> bool {
+    if name.is_empty() || reg.contains(name) {
+        return false
+    }
+    reg.insert(name.clone(), json.clone())
+    true
+}
+
+impl Schema for () {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { "{}" }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for bool {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"boolean"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for str {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"string"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for u8 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer","minimum":0}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for u16 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer","minimum":0}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for u32 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer","minimum":0}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for u64 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer","minimum":0}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for i8 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for i16 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for i32 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for i64 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"integer"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for f32 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"number"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl Schema for f64 {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str { r#"{"type":"number"}"# }
+    fn register_schemas(mut _reg: Map<str, str>) {}
+}
+
+impl<T: Schema> Schema for Vec<T> {
+    fn schema_name() -> str { "" }
+    fn schema_json() -> str {
+        let item_json: str = Schema.schema_json<T>()
+        let item_name: str = Schema.schema_name<T>()
+        if !item_name.is_empty() {
+            "{\"type\":\"array\",\"items\":{\"$$ref\":\"#/components/schemas/${item_name}\"}}"
+        } else {
+            "{\"type\":\"array\",\"items\":${item_json}}"
+        }
+    }
+    fn register_schemas(mut reg: Map<str, str>) {
+        Schema.register_schemas<T>(mut reg)
+    }
+}
+
+impl<T: Schema> Schema for Option<T> {
+    fn schema_name() -> str { Schema.schema_name<T>() }
+    fn schema_json() -> str { Schema.schema_json<T>() }
+    fn register_schemas(mut reg: Map<str, str>) {
+        Schema.register_schemas<T>(mut reg)
+    }
+}
+
+// ── Compile-time @derive(Schema) builder ────────────────────────────────────────────────────
+
+priv fn ds_refuse(field: str, move reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason }
+}
+
+priv fn ds_json_str(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+priv fn ds_json_num(text: str) -> std.json.Value {
+    std.json.Value.Number { value: std.json.Number { text: text.clone() } }
+}
+
+priv fn ds_unwrap_option(s: std.meta.Schema, ty: std.meta.Ty) -> (bool, std.meta.Ty) {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
+                (true, args[0u64])
+            } else {
+                (false, ty)
+            }
+        },
+        _ => (false, ty),
+    }
+}
+
+priv fn ds_scalar_schema(kind: std.meta.Scalar) -> std.json.Value {
+    let o = std.json.object()
+    match kind {
+        .Bool => {
+            o.push("type", ds_json_str("boolean"))
+        },
+        .F16 | .F32 | .F64 => {
+            o.push("type", ds_json_str("number"))
+        },
+        .U8 | .U16 | .U32 | .U64 => {
+            o.push("type", ds_json_str("integer"))
+            o.push("minimum", ds_json_num("0"))
+        },
+        .I8 | .I16 | .I32 | .I64 => {
+            o.push("type", ds_json_str("integer"))
+        },
+    }
+    std.json.ObjectBuilder.finish(move o)
+}
+
+priv fn ds_ty_schema(
+    s: std.meta.Schema,
+    ty: std.meta.Ty,
+    depth: u64,
+    mut deps: Vec<std.meta.Ty>,
+) -> std.json.Value fails { std.meta.Refused } {
+    if depth >= 16u64 {
+        fail ds_refuse("", "`Schema` exceeded maximum type nesting depth")
+    }
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Bool => {
+            let o = std.json.object()
+            o.push("type", ds_json_str("boolean"))
+            std.json.ObjectBuilder.finish(move o)
+        },
+        std.meta.TyNode.Str => {
+            let o = std.json.object()
+            o.push("type", ds_json_str("string"))
+            std.json.ObjectBuilder.finish(move o)
+        },
+        std.meta.TyNode.Scalar { kind } => ds_scalar_schema(kind),
+        std.meta.TyNode.View { elem } => ds_ty_schema(s, elem, depth + 1u64, mut deps)?,
+        std.meta.TyNode.Slice { elem } => {
+            let o = std.json.object()
+            o.push("type", ds_json_str("array"))
+            o.push("items", ds_ty_schema(s, elem, depth + 1u64, mut deps)?)
+            std.json.ObjectBuilder.finish(move o)
+        },
+        std.meta.TyNode.Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if (info.path == "std.Vec" || info.name == "Vec") && args.len() == 1u64 {
+                let o = std.json.object()
+                o.push("type", ds_json_str("array"))
+                o.push("items", ds_ty_schema(s, args[0u64], depth + 1u64, mut deps)?)
+                return std.json.ObjectBuilder.finish(move o)
+            }
+            if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
+                return ds_ty_schema(s, args[0u64], depth + 1u64, mut deps)?
+            }
+            if info.name == "str" {
+                let o = std.json.object()
+                o.push("type", ds_json_str("string"))
+                return std.json.ObjectBuilder.finish(move o)
+            }
+            if def.id != s.target.id {
+                deps.push(ty)
+            }
+            let o = std.json.object()
+            o.push("$$ref", ds_json_str("#/components/schemas/${info.name}"))
+            std.json.ObjectBuilder.finish(move o)
+        },
+        _ => {
+            let o = std.json.object()
+            std.json.ObjectBuilder.finish(move o)
+        },
+    }
+}
+
+priv fn ds_literal_json(lit: std.meta.Literal) -> Option<std.json.Value> {
+    match lit {
+        .Bool { value } => .Some(std.json.Value.Bool { value }),
+        .Str { value } => .Some(ds_json_str(value)),
+        .U8 { value } => .Some(ds_json_num("${value}")),
+        .U16 { value } => .Some(ds_json_num("${value}")),
+        .U32 { value } => .Some(ds_json_num("${value}")),
+        .U64 { value } => .Some(ds_json_num("${value}")),
+        .I8 { value } => .Some(ds_json_num("${value}")),
+        .I16 { value } => .Some(ds_json_num("${value}")),
+        .I32 { value } => .Some(ds_json_num("${value}")),
+        .I64 { value } => .Some(ds_json_num("${value}")),
+        .Int { high, low } => {
+            if high == 0i64 {
+                .Some(ds_json_num("${low}"))
+            } else {
+                .None
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn ds_add_json_prop(
+    move val: std.json.Value,
+    key: str,
+    move prop_val: std.json.Value,
+) -> std.json.Value {
+    match move val {
+        std.json.Value.Object { keys, values } => {
+            keys.push(key.clone())
+            values.push(move prop_val)
+            std.json.Value.Object { keys, values }
+        },
+        other => other,
+    }
+}
+
+priv fn ds_build_struct_json(
+    s: std.meta.Schema,
+    info: std.meta.DefInfo,
+    fields: Vec<std.meta.Field>,
+    mut deps: Vec<std.meta.Ty>,
+) -> str fails { std.meta.Refused } {
+    let root = std.json.object()
+    root.push("type", ds_json_str("object"))
+    if !info.doc.is_empty() {
+        root.push("description", ds_json_str(info.doc.trim()))
+    }
+    let props = std.json.object()
+    let reqs: Vec<std.json.Value> = []
+
+    for f in fields {
+        if f.private {
+            continue
+        }
+        let (is_opt, inner_ty) = ds_unwrap_option(s, f.ty)
+        let prop = ds_ty_schema(s, inner_ty, 0u64, mut deps)?
+
+        let doc_attr = std.meta.attr_str(f.attrs, "doc", "")?
+        let doc_text = if !doc_attr.is_empty() { doc_attr } else { f.doc.trim() }
+        if !doc_text.is_empty() {
+            prop = ds_add_json_prop(move prop, "description", ds_json_str(doc_text))
+        }
+        let ex_attr = std.meta.attr_str(f.attrs, "example", "")?
+        if !ex_attr.is_empty() {
+            prop = ds_add_json_prop(move prop, "example", ds_json_str(ex_attr))
+        }
+        let fmt_attr = std.meta.attr_str(f.attrs, "format", "")?
+        if !fmt_attr.is_empty() {
+            prop = ds_add_json_prop(move prop, "format", ds_json_str(fmt_attr))
+        }
+
+        let has_default = match f.r#default {
+            std.meta.Default.Required => false,
+            std.meta.Default.Computed => true,
+            std.meta.Default.Literal { value } => {
+                if ds_literal_json(value) is .Some(dv) {
+                    prop = ds_add_json_prop(move prop, "default", move dv)
+                }
+                true
+            },
+        }
+        if !is_opt && !has_default {
+            reqs.push(ds_json_str(f.name))
+        }
+        props.push(f.name, prop)
+    }
+
+    root.push("properties", std.json.ObjectBuilder.finish(move props))
+    if !reqs.is_empty() {
+        root.push("required", std.json.Value.List { items: reqs.items })
+    }
+    std.json.encode(std.json.ObjectBuilder.finish(move root))
+}
+
+priv fn ds_build_enum_json(
+    info: std.meta.DefInfo,
+    variants: Vec<std.meta.Variant>,
+) -> str fails { std.meta.Refused } {
+    for v in variants {
+        if !v.fields.is_empty() {
+            fail ds_refuse(v.name, "`Schema` only supports unit enum variants without payload fields")
+        }
+    }
+    let root = std.json.object()
+    root.push("type", ds_json_str("string"))
+    if !info.doc.is_empty() {
+        root.push("description", ds_json_str(info.doc.trim()))
+    }
+    let vals: Vec<std.json.Value> = [ds_json_str(v.name) for v in variants]
+    root.push("enum", std.json.Value.List { items: vals.items })
+    std.json.encode(std.json.ObjectBuilder.finish(move root))
+}
+
+priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let deps: Vec<std.meta.Ty> = []
+    let json_text: str = match info.shape {
+        std.meta.DefShape.Struct { fields, .. } => ds_build_struct_json(s, info, fields, mut deps)?,
+        std.meta.DefShape.Enum { variants, .. } => ds_build_enum_json(info, variants)?,
+        _ => fail ds_refuse("", "`Schema` can only be derived on a struct or unit enum"),
+    }
+
+    let b = std.meta.builder(s)
+    let insert_fn = std.meta.declared_use(s, "heme.internal.insert_schema")?
+
+    let name_body = std.meta.str_lit(mut b, info.name)
+    let json_body = std.meta.str_lit(mut b, json_text)
+
+    let reg_param = std.meta.param(mut b, 0u32)
+    let name_lit = std.meta.str_lit(mut b, info.name)
+    let json_lit = std.meta.str_lit(mut b, json_text)
+    let insert_call = std.meta.fn_call(
+        mut b,
+        insert_fn,
+        [std.meta.inout_arg(reg_param), std.meta.read_arg(name_lit), std.meta.read_arg(json_lit)],
+    )
+
+    let dep_calls: Vec<std.meta.Expr> = []
+    for dep_ty in deps {
+        let p0 = std.meta.param(mut b, 0u32)
+        dep_calls.push(std.meta.trait_call_typed(
+            mut b,
+            s.trait_def,
+            "register_schemas",
+            [dep_ty],
+            [std.meta.inout_arg(p0)],
+        ))
+    }
+
+    let reg_body: std.meta.Expr = if dep_calls.is_empty() {
+        let unit_e = std.meta.unit(mut b)
+        std.meta.block_tail(mut b, [insert_call], unit_e)
+    } else {
+        let unit_e = std.meta.unit(mut b)
+        let then_e = std.meta.block_tail(mut b, dep_calls, unit_e)
+        let else_e = std.meta.unit(mut b)
+        std.meta.if_expr(mut b, insert_call, then_e, else_e)
+    }
+
+    std.meta.emit(
+        b,
+        [
+            std.meta.ImplFn { name: "schema_name", overflow: .Default, body: name_body },
+            std.meta.ImplFn { name: "schema_json", overflow: .Default, body: json_body },
+            std.meta.ImplFn { name: "register_schemas", overflow: .Default, body: reg_body },
+        ],
+    )
+}
+
+/// Compile-time deriver for `@derive(Schema)`.
+@budget(max_steps: 2000000)
+pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        ds_build(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}

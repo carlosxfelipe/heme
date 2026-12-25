@@ -1,0 +1,27 @@
+/// Entrypoint starting the Todo API with Scalar UI at `/docs` and OpenAPI at `/openapi.json`.
+namespace heme
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    let spec = todos_openapi_json()
+    let docs_opts = DocsOptions {
+        scalar: ScalarConfig {
+            title: "Heme — Todos API",
+            theme: .Fastify,
+            layout: .Classic,
+        },
+    }
+
+    provide { std.sys.Host, TodosInMemory, TodosApi.Http.App, DocsApp(spec, docs_opts) } {
+        let port: u16 = 3000u16
+        let listener = http.listen(port)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer signals.close() ?? ()
+
+        std.sys.Stdio.eprintln("Heme listening on http://127.0.0.1:${port}")
+        std.sys.Stdio.eprintln("Scalar Docs:  http://127.0.0.1:${port}/docs")
+        std.sys.Stdio.eprintln("OpenAPI Spec: http://127.0.0.1:${port}/openapi.json")
+
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+    }
+}

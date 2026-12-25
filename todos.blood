@@ -1,0 +1,297 @@
+/// Todo list CRUD API built with `@derive(http.Api)` and `@derive(Schema)`.
+namespace heme
+
+/// Task priority levels.
+@derive(Copy, Eq, Hash, Show, std.Json, http.ParamValue, Schema)
+pub enum Priority {
+    Low,
+    Normal,
+    High,
+}
+
+/// Standard JSON error payload documented in OpenAPI.
+@derive(std.Json, Eq, Show, Schema)
+pub struct ErrorResponse {
+    pub error: str
+    pub status: u16
+}
+
+/// A single todo item.
+@derive(std.Json, Eq, Show, Schema)
+pub struct Todo {
+    /// Todo ID
+    @Schema(example: "1")
+    pub id: u64
+    /// Task title
+    @Schema(example: "Review pull requests")
+    pub title: str
+    /// Task priority
+    pub priority: Priority
+    /// Completion status
+    pub done: bool
+}
+
+/// Query filters for listing todos.
+@derive(Copy, http.Query, Schema)
+pub struct ListTodosQuery {
+    /// Filter by completion status
+    pub done: Option<bool> = .None
+    /// Filter by task priority
+    pub priority: Option<Priority> = .None
+}
+
+/// Payload for creating a new todo.
+@derive(std.Json, Schema)
+pub struct CreateTodo {
+    /// Task title (at least 3 characters)
+    @Schema(example: "Ship Blood API")
+    pub title: str
+    /// Task priority
+    pub priority: Priority = .Normal
+}
+
+/// Payload for replacing an existing todo.
+@derive(std.Json, Schema)
+pub struct UpdateTodo {
+    /// Task title (at least 3 characters)
+    @Schema(example: "Review pull requests")
+    pub title: str
+    /// Task priority
+    pub priority: Priority
+    /// Completion status
+    pub done: bool
+}
+
+/// Payload for partially updating an existing todo.
+@derive(std.Json, Schema)
+pub struct PatchTodo {
+    /// Updated task title
+    pub title: Option<str> = .None
+    /// Updated task priority
+    pub priority: Option<Priority> = .None
+    /// Updated completion status
+    pub done: Option<bool> = .None
+}
+
+/// Domain errors mapped to HTTP status codes via `http.Status`.
+@derive(Eq, Show)
+pub enum TodoError {
+    NotFound { id: u64 },
+    Validation { message: str },
+}
+
+impl http.Status for TodoError {
+    fn status(e: Self) -> u16 {
+        match e {
+            .NotFound { .. } => 404u16,
+            .Validation { .. } => 422u16,
+        }
+    }
+}
+
+/// Declarative Todo List HTTP API.
+@derive(http.Api)
+@http.Api(description: "Simple API for managing todo items.")
+pub service TodosApi {
+    /// List all todos
+    @http.get(path: "/todos")
+    @http.query_struct(filter)
+    fn list(filter: ListTodosQuery) -> Vec<Todo>
+
+    /// Get todo by ID
+    @http.get(path: "/todos/{id}")
+    fn get(id: u64) -> Todo fails { TodoError }
+
+    /// Create a new todo
+    @http.post(path: "/todos", status: 201)
+    @http.body(input)
+    fn create(input: CreateTodo) -> Todo fails { TodoError }
+
+    /// Replace a todo
+    @http.put(path: "/todos/{id}")
+    @http.body(input)
+    fn update(id: u64, input: UpdateTodo) -> Todo fails { TodoError }
+
+    /// Partially update a todo
+    @http.patch(path: "/todos/{id}")
+    @http.body(input)
+    fn patch(id: u64, input: PatchTodo) -> Todo fails { TodoError }
+
+    /// Delete a todo
+    @http.delete(path: "/todos/{id}", status: 204)
+    fn remove(id: u64) -> () fails { TodoError }
+}
+
+priv struct TodoStoreData {
+    priv next_id: u64
+    priv items: Vec<Todo>
+}
+
+priv fn seed_store() -> TodoStoreData {
+    TodoStoreData {
+        next_id: 3u64,
+        items: [
+            Todo { id: 1u64, title: "Update README badges", priority: .Low, done: true },
+            Todo { id: 2u64, title: "Review pull requests", priority: .Normal, done: false },
+            Todo { id: 3u64, title: "Deploy release v2.0", priority: .High, done: false },
+        ],
+    }
+}
+
+priv fn validate_title(title: str) -> str fails { TodoError } {
+    let trimmed = title.trim()
+    if trimmed.len() < 3u64 {
+        fail TodoError.Validation { message: "Title must be at least 3 characters" }
+    }
+    trimmed
+}
+
+/// Thread-safe in-memory implementation of [[TodosApi]].
+pub layer TodosInMemory: TodosApi {
+    let store: std.sync.Shared<std.sync.Mutex<TodoStoreData>> =
+        std.sync.Shared.new_mutex<TodoStoreData>(seed_store())
+
+    fn list(filter: ListTodosQuery) -> Vec<Todo> {
+        std.sync.Shared.with_mutex(store, { s =>
+            let out: Vec<Todo> = []
+            for item in s.items {
+                if filter.done is .Some(d) && item.done != d {
+                    continue
+                }
+                if filter.priority is .Some(p) && item.priority != p {
+                    continue
+                }
+                out.push(item.clone())
+            }
+            out
+        })
+    }
+
+    fn get(id: u64) -> Todo fails { TodoError } {
+        let found = std.sync.Shared.with_mutex(store, { s =>
+            s.items.find { item => item.id == id }
+        })
+        found ?? fail TodoError.NotFound { id }
+    }
+
+    fn create(input: CreateTodo) -> Todo fails { TodoError } {
+        let clean_title = validate_title(input.title)?
+        std.sync.Shared.with_mutex(store, { mut s =>
+            s.next_id += 1u64
+            let created = Todo {
+                id: s.next_id,
+                title: clean_title.clone(),
+                priority: input.priority,
+                done: false,
+            }
+            s.items.push(created.clone())
+            created
+        })
+    }
+
+    fn update(id: u64, input: UpdateTodo) -> Todo fails { TodoError } {
+        let clean_title = validate_title(input.title)?
+        let updated: Option<Todo> = std.sync.Shared.with_mutex(store, { mut s =>
+            for i in 0u64..s.items.len() {
+                if s.items[i].id == id {
+                    s.items[i].title = clean_title.clone()
+                    s.items[i].priority = input.priority
+                    s.items[i].done = input.done
+                    return .Some(s.items[i].clone())
+                }
+            }
+            .None
+        })
+        updated ?? fail TodoError.NotFound { id }
+    }
+
+    fn patch(id: u64, input: PatchTodo) -> Todo fails { TodoError } {
+        let next_title: Option<str> = match input.title {
+            .Some(t) => .Some(validate_title(t)?),
+            .None => .None,
+        }
+        let patched: Option<Todo> = std.sync.Shared.with_mutex(store, { mut s =>
+            for i in 0u64..s.items.len() {
+                if s.items[i].id == id {
+                    if next_title is .Some(t) {
+                        s.items[i].title = t.clone()
+                    }
+                    if input.priority is .Some(p) {
+                        s.items[i].priority = p
+                    }
+                    if input.done is .Some(d) {
+                        s.items[i].done = d
+                    }
+                    return .Some(s.items[i].clone())
+                }
+            }
+            .None
+        })
+        patched ?? fail TodoError.NotFound { id }
+    }
+
+    fn remove(id: u64) -> () fails { TodoError } {
+        let removed = std.sync.Shared.with_mutex(store, { mut s =>
+            for i in 0u64..s.items.len() {
+                if s.items[i].id == id {
+                    let removed = try {
+                        let _ = s.items.remove(i)?
+                        true
+                    } catch {
+                        std.NotFound {} => false,
+                    }
+                    return removed
+                }
+            }
+            false
+        })
+        if !removed {
+            fail TodoError.NotFound { id }
+        }
+    }
+}
+
+/// Builds the full OpenAPI 3.1.0 specification JSON for [[TodosApi]].
+pub fn todos_openapi_json() -> str {
+    let reg = SchemaRegistry.new()
+    reg.add<Todo>()
+    reg.add<CreateTodo>()
+    reg.add<UpdateTodo>()
+    reg.add<PatchTodo>()
+    reg.add<ListTodosQuery>()
+    reg.add<ErrorResponse>()
+
+    let cfg = OpenApiConfig {
+        title: "Heme — Todos API",
+        version: "1.0.0",
+        description: "FastAPI-inspired Todo API built with Heme in Blood, featuring OpenAPI 3.1 and Scalar docs.",
+        server_url: "http://127.0.0.1:3000",
+        server_description: "Local development server",
+        default_tag: "Todos",
+    }
+
+    let op_docs: Vec<OperationDoc> = [
+        OperationDoc {
+            operation: "get",
+            description: "Retrieves a single todo item by its unique identifier.",
+            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+        },
+        OperationDoc {
+            operation: "update",
+            description: "Validates the full payload and replaces an existing todo item.",
+            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+        },
+        OperationDoc {
+            operation: "patch",
+            description: "Updates only the provided fields of an existing todo item.",
+            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+        },
+        OperationDoc {
+            operation: "remove",
+            description: "Deletes an existing todo item by its unique identifier.",
+            errors: [ApiErrorDoc { status: 404u16, description: "Todo not found" }],
+        },
+    ]
+
+    generate_openapi(TodosApi.Http.contract(), cfg, reg, op_docs)
+}

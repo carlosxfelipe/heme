@@ -1,0 +1,47 @@
+namespace heme
+
+test "todos_openapi_json emits valid OpenAPI 3.1 with paths, query params, and component schemas" {
+    let raw = todos_openapi_json()
+    let doc = std.json.decode<std.json.Value>(raw)?
+
+    assert doc.get("openapi")?.as_str() == .Some("3.1.0")
+    let info = doc.get("info")?
+    assert info.get("title")?.as_str() == .Some("Heme — Todos API")
+
+    let paths = doc.get("paths")?
+    let todos_path = paths.get("/todos")?
+    let list_op = todos_path.get("get")?
+    assert list_op.get("operationId")?.as_str() == .Some("list")
+    assert list_op.get("summary")?.as_str() == .Some("List all todos")
+
+    // ListTodosQuery fields are expanded as individual OpenAPI query parameters.
+    let list_params = list_op.get("parameters")?
+    let p0 = list_params.at(0u64)?
+    let p1 = list_params.at(1u64)?
+    assert p0.get("in")?.as_str() == .Some("query")
+    assert p1.get("in")?.as_str() == .Some("query")
+
+    // POST /todos documents CreateTodo requestBody, 201 response, and 422 validation error.
+    let create_op = todos_path.get("post")?
+    let rb = create_op.get("requestBody")?
+    let rb_schema = rb.get("content")?.get("application/json")?.get("schema")?
+    assert rb_schema.get("$$ref")?.as_str() == .Some("#/components/schemas/CreateTodo")
+    let create_resps = create_op.get("responses")?
+    assert (try create_resps.get("201")) is .Ok(_)
+    assert (try create_resps.get("422")) is .Ok(_)
+
+    // GET /todos/{id} documents path parameter and 404 error.
+    let by_id = paths.get("/todos/{id}")?
+    let get_op = by_id.get("get")?
+    assert (try get_op.get("responses")?.get("404")) is .Ok(_)
+
+    // Components include all DTOs and nested Priority enum without manual duplication.
+    let schemas = doc.get("components")?.get("schemas")?
+    assert (try schemas.get("Todo")) is .Ok(_)
+    assert (try schemas.get("CreateTodo")) is .Ok(_)
+    assert (try schemas.get("UpdateTodo")) is .Ok(_)
+    assert (try schemas.get("PatchTodo")) is .Ok(_)
+    assert (try schemas.get("ListTodosQuery")) is .Ok(_)
+    assert (try schemas.get("Priority")) is .Ok(_)
+    assert (try schemas.get("ErrorResponse")) is .Ok(_)
+}

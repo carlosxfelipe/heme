@@ -1,0 +1,54 @@
+namespace heme
+
+test "scalar escapes HTML in title, spec_url, and custom_css" {
+    let out = scalar_render_html(ScalarConfig {
+        title: "</title><script>alert(1)</script>",
+        spec_url: "/x\"><script>alert(2)</script>",
+        custom_css: "body{content:'x'} ' onload='alert(3)",
+    })
+    assert !out.contains("<script>alert(1)")
+    assert !out.contains("\"><script>alert(2)")
+    assert !out.contains("' onload='alert(3)")
+}
+
+test "scalar renders defaults with pinned CDN and SRI" {
+    let out = scalar_render_html(ScalarConfig {})
+    assert out.contains(SCALAR_DEFAULT_CDN)
+    assert out.contains("data-url=\"/openapi.json\"")
+    assert out.contains("integrity=\"${SCALAR_DEFAULT_SRI}\"")
+    assert out.contains("crossorigin=\"anonymous\"")
+    assert out.contains("default")
+    assert out.contains("modern")
+}
+
+test "scalar ignores custom SRI when using default script URL" {
+    let out = scalar_render_html(ScalarConfig {
+        sri: "sha384-wronghash",
+    })
+    assert !out.contains("wronghash")
+    assert out.contains("integrity=\"${SCALAR_DEFAULT_SRI}\"")
+
+    let custom = scalar_render_html(ScalarConfig {
+        script_url: "/static/scalar.js",
+    })
+    assert custom.contains("src=\"/static/scalar.js\"")
+    assert !custom.contains("integrity=")
+}
+
+test "scalar_response emits security and CSP headers" {
+    let resp = scalar_response(ScalarConfig { title: "My API" })
+    assert resp.status == 200u16
+    assert resp.header("X-Frame-Options") == .Some("DENY")
+    assert resp.header("X-Content-Type-Options") == .Some("nosniff")
+    assert resp.header("Referrer-Policy") == .Some("no-referrer")
+    let csp = resp.header("Content-Security-Policy") ?? ""
+    assert csp.contains("https://cdn.jsdelivr.net")
+    assert csp.contains("frame-ancestors 'none'")
+
+    let omitted = scalar_response(ScalarConfig { csp: "-" })
+    assert omitted.header("Content-Security-Policy") is .None
+
+    let report_only = scalar_response(ScalarConfig { csp_report_only: true })
+    assert report_only.header("Content-Security-Policy") is .None
+    assert report_only.header("Content-Security-Policy-Report-Only") is .Some(_)
+}

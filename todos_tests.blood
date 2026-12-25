@@ -1,0 +1,93 @@
+namespace heme
+
+test "TodosApi CRUD and validation via typed client over Call.Loopback" {
+    provide { TodosInMemory, TodosApi.Http.App, http.Call.Loopback } {
+        let client = TodosApi.Http.Client { base: "http://local" }
+
+        let initial = client.list(ListTodosQuery {})?
+        assert initial.len() == 3u64
+
+        let high_only = client.list(ListTodosQuery { priority: .Some(.High) })?
+        assert high_only.len() == 1u64
+        assert high_only[0u64].id == 3u64
+
+        let created = client.create(CreateTodo { title: "Document OpenAPI", priority: .High })?
+        assert created.id == 4u64
+        assert created.priority == .High
+        assert !created.done
+
+        let fetched = client.get(created.id)?
+        assert fetched == created
+
+        let patched = client.patch(created.id, PatchTodo { done: .Some(true) })?
+        assert patched.done
+        assert patched.title == "Document OpenAPI"
+
+        let replaced = client.update(created.id, UpdateTodo {
+            title: "Shipped OpenAPI",
+            priority: .Normal,
+            done: true,
+        })?
+        assert replaced.title == "Shipped OpenAPI"
+        assert replaced.priority == .Normal
+
+        client.remove(created.id)?
+
+        let not_found: bool = try {
+            let _ = client.get(created.id)?
+            false
+        } catch {
+            http.ClientError.Response { status: 404u16, .. } => true,
+            http.ClientError.Response { .. } | http.ClientError.Request { .. } => false,
+        }
+        assert not_found
+
+        let invalid_title: bool = try {
+            let _ = client.create(CreateTodo { title: "ab" })?
+            false
+        } catch {
+            http.ClientError.Response { status: 422u16, .. } => true,
+            http.ClientError.Response { .. } | http.ClientError.Request { .. } => false,
+        }
+        assert invalid_title
+    }
+}
+
+test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around TodosApi" {
+    let spec = todos_openapi_json()
+    let opts = DocsOptions {
+        scalar: ScalarConfig {
+            title: "Heme — Todos API",
+            theme: .Fastify,
+            layout: .Classic,
+        },
+    }
+
+    provide { TodosInMemory, TodosApi.Http.App, DocsApp(spec, opts) } {
+        let root_resp = http.call(.Get, "/")
+        assert root_resp.status == 302u16
+        assert root_resp.header("Location") == .Some("/docs")
+
+        let docs_resp = http.call(.Get, "/docs")
+        assert docs_resp.status == 200u16
+        assert docs_resp.header("X-Frame-Options") == .Some("DENY")
+        let docs_html = std.text.from_utf8_slice(docs_resp.body.as_bytes())?
+        assert docs_html.contains("Heme — Todos API")
+        assert docs_html.contains("/openapi.json")
+        assert docs_html.contains("fastify")
+
+        let spec_resp = http.call(.Get, "/openapi.json")
+        assert spec_resp.status == 200u16
+        let spec_body = std.text.from_utf8_slice(spec_resp.body.as_bytes())?
+        assert spec_body.contains("\"openapi\":\"3.1.0\"")
+        assert spec_body.contains("/todos/{id}")
+
+        let todos_resp = http.call(.Get, "/todos")
+        assert todos_resp.status == 200u16
+        assert todos_resp.header("Access-Control-Allow-Origin") == .Some("*")
+
+        let preflight = http.call(.Options, "/todos")
+        assert preflight.status == 204u16
+        assert preflight.header("Access-Control-Allow-Methods") is .Some(_)
+    }
+}
