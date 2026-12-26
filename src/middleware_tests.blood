@@ -100,6 +100,22 @@ test "HttpException and raise_http emit FastAPI-style detail JSON and headers" {
         let ok_body = std.text.from_utf8_slice(ok.body.as_bytes())?
         assert ok_body == r#"{"msg":"item-7"}"#
     }
+
+    let doc_err_status: u16 = try {
+        let _ = raise_http<std.json.Doc>(422u16, "Bad JSON")?
+        200u16
+    } catch {
+        http.Answered { answer } => answer.status,
+    }
+    assert doc_err_status == 422u16
+
+    let unit_err_status: u16 = try {
+        raise_http<()>(400u16, "Bad request")?
+        200u16
+    } catch {
+        http.Answered { answer } => answer.status,
+    }
+    assert unit_err_status == 400u16
 }
 
 test "generate_openapi auto-registers ValidationError for 422 on body endpoints" {
