@@ -293,3 +293,95 @@ pub layer RateLimitApp(config: RateLimitConfig): http.App needs { http.App, Rate
             .with_header("X-RateLimit-Reset", "${reset_at}")
     }
 }
+
+// ── Process Time & Access Log middlewares ───────────────────────────────────────────────────
+
+/// Microsecond clock source used by [[ProcessTimeApp]] and [[AccessLogApp]].
+pub service TimingClock {
+    fn now_us() -> u64
+}
+
+/// Structured access log record emitted by [[AccessLogApp]].
+@derive(std.Json, Eq, Show)
+pub struct AccessLogEntry {
+    pub method: str
+    pub path: str
+    pub status: u16
+    pub duration_us: u64
+    pub request_id: str = ""
+}
+
+/// Outbound access-log sink used by [[AccessLogApp]].
+pub service RequestLogger {
+    fn log(entry: AccessLogEntry)
+}
+
+priv fn format_ms_from_us(us: u64) -> str {
+    let whole_ms = us / 1000u64
+    let frac = us % 1000u64
+    let frac_str = if frac < 10u64 {
+        "00${frac}"
+    } else if frac < 100u64 {
+        "0${frac}"
+    } else {
+        "${frac}"
+    }
+    "${whole_ms}.${frac_str}"
+}
+
+/// Middleware layer measuring handler duration and emitting `X-Process-Time` and `Server-Timing`.
+pub layer ProcessTimeApp: http.App needs { http.App, TimingClock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let t0 = TimingClock.now_us()
+        let resp = http.App.handle(mut req)
+        let t1 = TimingClock.now_us()
+        let elapsed_us = if t1 >= t0 { t1 - t0 } else { 0u64 }
+        let ms_str = format_ms_from_us(elapsed_us)
+        resp.with_header("X-Process-Time", "${ms_str}ms")
+            .with_header("Server-Timing", "app;dur=${ms_str}")
+    }
+}
+
+/// Middleware layer emitting structured [[AccessLogEntry]] records to [[RequestLogger]].
+pub layer AccessLogApp: http.App needs { http.App, TimingClock, RequestLogger } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let method_str = match req.method() {
+            .Get => "GET",
+            .Head => "HEAD",
+            .Post => "POST",
+            .Put => "PUT",
+            .Delete => "DELETE",
+            .Patch => "PATCH",
+            .Options => "OPTIONS",
+            .Connect => "CONNECT",
+            .Trace => "TRACE",
+            .Query => "QUERY",
+        }
+        let path_str = match (try std.text.from_utf8_slice(req.path())) {
+            .Ok(s) => s,
+            .Err(_) => "/",
+        }
+        let incoming_req_id = req.header("X-Request-Id") ?? ""
+        let t0 = TimingClock.now_us()
+        let resp = http.App.handle(mut req)
+        let t1 = TimingClock.now_us()
+        let duration_us = if t1 >= t0 { t1 - t0 } else { 0u64 }
+        let resp_req_id = resp.header("X-Request-Id") ?? incoming_req_id
+        RequestLogger.log(AccessLogEntry {
+            method: method_str,
+            path: path_str,
+            status: resp.status,
+            duration_us,
+            request_id: resp_req_id,
+        })
+        resp
+    }
+}

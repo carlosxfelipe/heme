@@ -69,9 +69,15 @@ pub struct ScalarConfig {
     pub proxy_url: str = ""
     pub custom_css: str = ""
     pub search_hot_key: str = ""
+    pub persist_auth: bool = false
+    pub hide_models: bool = false
+    pub hide_download_button: bool = false
+    pub default_open_all_tags: bool = false
     pub script_url: str = ""
     pub sri: str = ""
-    /// Empty uses `scalar_csp(...)`; `"-"` omits the CSP header.
+    /// Extra origins allowed in CSP `connect-src` when calling external API servers.
+    pub connect_src: Vec<str> = []
+    /// Empty uses `scalar_csp_with(...)`; `"-"` omits the CSP header.
     pub csp: str = ""
     pub csp_report_only: bool = false
 }
@@ -131,6 +137,18 @@ priv fn scalar_options_json(cfg: ScalarConfig) -> str {
     }
     if !cfg.custom_css.is_empty() {
         opts.push("customCss", std.json.Value.Str { value: cfg.custom_css.clone() })
+    }
+    if cfg.persist_auth {
+        opts.push("persistAuth", std.json.Value.Bool { value: true })
+    }
+    if cfg.hide_models {
+        opts.push("hideModels", std.json.Value.Bool { value: true })
+    }
+    if cfg.hide_download_button {
+        opts.push("hideDownloadButton", std.json.Value.Bool { value: true })
+    }
+    if cfg.default_open_all_tags {
+        opts.push("defaultOpenAllTags", std.json.Value.Bool { value: true })
     }
     std.json.encode(std.json.ObjectBuilder.finish(move opts))
 }
@@ -200,15 +218,28 @@ priv fn extract_script_origin(script_url: str) -> Option<str> {
     .Some(script_url[..host_end].clone())
 }
 
-/// Builds a Scalar-compatible Content-Security-Policy header for `script_url`.
-pub fn scalar_csp(script_url: str) -> str {
+/// Builds a Scalar-compatible Content-Security-Policy header with optional extra `connect-src` origins.
+pub fn scalar_csp_with(script_url: str, connect_src: [str]) -> str {
     let effective = if script_url.is_empty() { SCALAR_DEFAULT_CDN } else { script_url }
     let script_src = "'self'"
     if extract_script_origin(effective) is .Some(origin) {
         script_src.push(" ")
         script_src.push(origin)
     }
-    "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data: https://fonts.scalar.com; connect-src 'self' https://proxy.scalar.com; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    let connect_src_val = "'self' https://proxy.scalar.com"
+    for item in connect_src {
+        let tok = item.trim()
+        if !tok.is_empty() && !tok.contains(";") && !tok.contains("\r") && !tok.contains("\n") {
+            connect_src_val.push(" ")
+            connect_src_val.push(tok)
+        }
+    }
+    "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data: https://fonts.scalar.com; connect-src ${connect_src_val}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+/// Builds a Scalar-compatible Content-Security-Policy header for `script_url`.
+pub fn scalar_csp(script_url: str) -> str {
+    scalar_csp_with(script_url, [])
 }
 
 /// Builds an HTTP response serving the Scalar UI with security headers.
@@ -221,7 +252,11 @@ pub fn scalar_response(cfg: ScalarConfig) -> http.Response {
         .with_header("Referrer-Policy", "no-referrer")
 
     if cfg.csp != "-" {
-        let csp = if cfg.csp.is_empty() { scalar_csp(cfg.script_url) } else { cfg.csp }
+        let csp = if cfg.csp.is_empty() {
+            scalar_csp_with(cfg.script_url, cfg.connect_src.view_of())
+        } else {
+            cfg.csp
+        }
         let hdr_name = if cfg.csp_report_only {
             "Content-Security-Policy-Report-Only"
         } else {

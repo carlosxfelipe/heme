@@ -39,3 +39,50 @@ test "derive Schema generates OpenAPI component schemas with zero duplication" {
     assert reg.contains("SampleTodo")
     assert reg.contains("SamplePriority")
 }
+
+@derive(Schema)
+pub struct ConstrainedUser {
+    @Schema(min_len: 3, max_len: 40, pattern: "^[a-z0-9_]+$")
+    pub username: str
+    @Schema(email: true)
+    pub email: str
+    @Schema(url: true)
+    pub website: Option<str> = .None
+    @Schema(uuid: true, deprecated: true)
+    pub legacy_id: Option<str> = .None
+    @Schema(min: 18, max: 120)
+    pub age: u8
+    @Schema(min_len: 1, max_len: 5)
+    pub roles: Vec<str> = ["user"]
+    pub labels: Map<str, str> = Map.new()
+}
+
+test "derive Schema emits JSON Schema constraints, formats, deprecated, and Map additionalProperties" {
+    let raw = Schema.schema_json<ConstrainedUser>()
+    let doc = std.json.decode<std.json.Value>(raw)?
+    let props = doc.get("properties")?
+
+    let uname = props.get("username")?
+    assert uname.get("minLength")?.as_i64() == .Some(3i64)
+    assert uname.get("maxLength")?.as_i64() == .Some(40i64)
+    assert uname.get("pattern")?.as_str() == .Some("^[a-z0-9_]+$")
+
+    assert props.get("email")?.get("format")?.as_str() == .Some("email")
+    assert props.get("website")?.get("format")?.as_str() == .Some("uri")
+
+    let leg = props.get("legacy_id")?
+    assert leg.get("format")?.as_str() == .Some("uuid")
+    assert leg.get("deprecated")?.as_bool() == .Some(true)
+
+    let age = props.get("age")?
+    assert age.get("minimum")?.as_i64() == .Some(18i64)
+    assert age.get("maximum")?.as_i64() == .Some(120i64)
+
+    let roles = props.get("roles")?
+    assert roles.get("minItems")?.as_i64() == .Some(1i64)
+    assert roles.get("maxItems")?.as_i64() == .Some(5i64)
+
+    let labels = props.get("labels")?
+    assert labels.get("type")?.as_str() == .Some("object")
+    assert labels.get("additionalProperties")?.get("type")?.as_str() == .Some("string")
+}

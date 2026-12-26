@@ -641,8 +641,8 @@ pub fn auth_openapi_json() -> str {
         title: "Heme Auth API",
         version: "1.0.0",
         description: "JWT HS256 (rotation & blacklist), Argon2id, OTP password reset, and RBAC Admin API in Blood (pre-alpha demo).",
-        server_url: "http://127.0.0.1:8000",
-        server_description: "Local development server",
+        server_url: "/",
+        server_description: "Current server",
         bearer_auth: true,
     }
 

@@ -63,7 +63,7 @@ Then open:
 ```sh
 cd heme
 # Optional: seed demo users & admin@example.com (password: password123)
-blood run auth_example.seed_main -- all
+blood run auth_example.seed.main -- all
 # Or via the main entrypoint/binary:
 # blood run auth_example.main -- seed [all|users|superuser|set-superuser]
 

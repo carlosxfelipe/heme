@@ -13,17 +13,27 @@ priv struct EchoOut {
     pub msg: str
 }
 
+@derive(http.Query, Schema)
+priv struct TokenFormIn {
+    pub username: str
+    pub password: str
+}
+
 @derive(http.Api)
 priv service TestEchoApi {
-    @http.post(path: "/echo", status: 201)
+    @http.post(path: "/echo", status: 201, public: true)
     @http.body(input)
     fn echo(input: EchoIn) -> EchoOut fails { http.Answered }
 
-    @http.get(path: "/items/{id}")
+    @http.get(path: "/items/{id}", public: true)
     fn item(id: u64) -> EchoOut fails { http.Answered }
 
     @http.get(path: "/protected")
     fn secret() -> EchoOut fails { http.Answered }
+
+    @http.post(path: "/oauth/token", public: true)
+    @http.form(creds)
+    fn token_form(creds: TokenFormIn) -> Map<str, EchoOut>
 }
 
 priv layer TestEchoLive: TestEchoApi {
@@ -43,6 +53,12 @@ priv layer TestEchoLive: TestEchoApi {
         HttpException { status_code: 401u16, detail: "Not authenticated" }
             .with_header("WWW-Authenticate", "Bearer")
             .raise<EchoOut>()?
+    }
+
+    fn token_form(creds: TokenFormIn) -> Map<str, EchoOut> {
+        let out: Map<str, EchoOut> = Map.new()
+        out.insert("user", EchoOut { msg: creds.username.clone() })
+        out
     }
 }
 
@@ -247,4 +263,93 @@ test "RateLimitApp enforces fixed window, per-key isolation, and window reset" {
         assert r4.status == 200u16
         assert r4.header("X-RateLimit-Remaining") == .Some("1")
     }
+}
+
+priv layer StepTimingClock(move t: std.sync.Shared<std.sync.Atomic<u64>>): TimingClock {
+    defer release_u64_atomic(move t)
+
+    fn now_us() -> u64 {
+        std.sync.Shared.with(t, { a => a.fetch_add(1250u64, std.sync.Ordering.Relaxed) })
+    }
+}
+
+priv fn new_log_box() -> std.sync.Shared<std.sync.Mutex<Vec<AccessLogEntry>>> {
+    std.sync.Shared.new_mutex<Vec<AccessLogEntry>>([])
+}
+
+priv fn release_log_box(move b: std.sync.Shared<std.sync.Mutex<Vec<AccessLogEntry>>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
+priv layer MemoryLogger(move b: std.sync.Shared<std.sync.Mutex<Vec<AccessLogEntry>>>): RequestLogger {
+    defer release_log_box(move b)
+
+    fn log(entry: AccessLogEntry) {
+        std.sync.Shared.with_mutex(b, { mut list =>
+            list.push(entry.clone())
+        })
+    }
+}
+
+test "generate_openapi auto-applies bearerAuth from is_public, Form body, and Map response" {
+    let reg = SchemaRegistry.new()
+    reg.add<EchoIn>()
+    reg.add<EchoOut>()
+    reg.add<TokenFormIn>()
+
+    let cfg = OpenApiConfig { title: "Echo", bearer_auth: true }
+    let raw = generate_openapi(TestEchoApi.Http.contract(), cfg, reg, [])
+    let doc = std.json.decode<std.json.Value>(raw)?
+    let paths = doc.get("paths")?
+
+    // Public routes do not emit security; non-public routes automatically emit bearerAuth.
+    let echo_op = paths.get("/echo")?.get("post")?
+    assert (try echo_op.get("security")) is .Err(_)
+
+    let secret_op = paths.get("/protected")?.get("get")?
+    let sec_scheme = secret_op.get("security")?.at(0u64)?.get("bearerAuth")?
+    assert sec_scheme is std.json.Value.List { .. }
+
+    // Form parameters emit application/x-www-form-urlencoded + 422 ValidationError, and Map emits additionalProperties.
+    let form_op = paths.get("/oauth/token")?.get("post")?
+    let form_schema = form_op.get("requestBody")?.get("content")?.get("application/x-www-form-urlencoded")?.get("schema")?
+    assert form_schema.get("$$ref")?.as_str() == .Some("#/components/schemas/TokenFormIn")
+    assert (try form_op.get("responses")?.get("422")) is .Ok(_)
+
+    let ok_schema = form_op.get("responses")?.get("200")?.get("content")?.get("application/json")?.get("schema")?
+    assert ok_schema.get("type")?.as_str() == .Some("object")
+    assert ok_schema.get("additionalProperties")?.get("$$ref")?.as_str() == .Some("#/components/schemas/EchoOut")
+}
+
+test "ProcessTimeApp and AccessLogApp emit timing headers and structured access logs" {
+    let clock = std.sync.Shared.new_atomic<u64>(1000u64)
+    defer std.sync.Shared.release_atomic(move clock)
+    let logs = new_log_box()
+    defer release_log_box(move logs)
+
+    let c1 = clock.share()
+    let log_layer = logs.share()
+
+    provide {
+        TestEchoLive,
+        TestEchoApi.Http.App,
+        RequestIdApp,
+        StepTimingClock(move c1),
+        ProcessTimeApp,
+        MemoryLogger(move log_layer),
+        AccessLogApp,
+    } {
+        let resp = http.call(.Get, "/items/42")
+        assert resp.status == 200u16
+        assert resp.header("X-Process-Time") == .Some("1.250ms")
+        assert resp.header("Server-Timing") == .Some("app;dur=1.250")
+    }
+
+    let recorded = std.sync.Shared.with_mutex(logs, { xs => xs.clone() })
+    assert recorded.len() == 1u64
+    assert recorded[0u64].method == "GET"
+    assert recorded[0u64].path == "/items/42"
+    assert recorded[0u64].status == 200u16
+    assert recorded[0u64].duration_us == 3750u64
+    assert recorded[0u64].request_id == "req-1"
 }

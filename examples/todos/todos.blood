@@ -263,8 +263,8 @@ pub fn todos_openapi_json() -> str {
         title: "Heme — Todos API",
         version: "1.0.0",
         description: "FastAPI-inspired Todo API built with Heme in Blood, featuring OpenAPI 3.1 and Scalar docs.",
-        server_url: "http://127.0.0.1:3000",
-        server_description: "Local development server",
+        server_url: "/",
+        server_description: "Current server",
         default_tag: "Todos",
     }
 

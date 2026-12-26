@@ -11,6 +11,8 @@ pub struct OpenApiConfig {
     pub server_description: str = ""
     pub default_tag: str = ""
     pub bearer_auth: bool = false
+    /// When `true` and `bearer_auth` is enabled, operations with `EndpointContract.is_public == false` automatically document `bearerAuth`.
+    pub auto_bearer_auth: bool = true
 }
 
 /// Optional per-operation metadata override (tags, detailed description, error responses).
@@ -106,6 +108,25 @@ priv fn oapi_unwrap_generic(type_name: str, wrapper: str) -> Option<str> {
     .None
 }
 
+priv fn oapi_split_map_args(inner: str) -> Option<(str, str)> {
+    let depth: u64 = 0u64
+    for i in 0u64..inner.len() {
+        let b = inner.byte(i)
+        if b == '<' {
+            depth += 1u64
+        } else if b == '>' && depth > 0u64 {
+            depth -= 1u64
+        } else if b == ',' && depth == 0u64 {
+            let k = inner[..i].trim()
+            let v = inner[(i + 1u64)..].trim()
+            if !k.is_empty() && !v.is_empty() {
+                return .Some((k, v))
+            }
+        }
+    }
+    .None
+}
+
 priv fn oapi_schema_for_type(type_name: str, schemas: Map<str, str>) -> std.json.Value {
     let trimmed = type_name.trim()
     if oapi_unwrap_generic(trimmed, "Option") is .Some(inner) {
@@ -119,6 +140,14 @@ priv fn oapi_schema_for_type(type_name: str, schemas: Map<str, str>) -> std.json
         obj.push("type", oapi_str("array"))
         obj.push("items", oapi_schema_for_type(inner, schemas))
         return std.json.ObjectBuilder.finish(move obj)
+    }
+    if oapi_unwrap_generic(trimmed, "Map") is .Some(inner) {
+        if oapi_split_map_args(inner) is .Some((_, val_ty)) {
+            let obj = std.json.object()
+            obj.push("type", oapi_str("object"))
+            obj.push("additionalProperties", oapi_schema_for_type(val_ty, schemas))
+            return std.json.ObjectBuilder.finish(move obj)
+        }
     }
     match trimmed {
         "()" => {
@@ -313,7 +342,11 @@ priv fn oapi_build_operation(
     if doc_override is .Some(d) && d.deprecated {
         op.push("deprecated", std.json.Value.Bool { value: true })
     }
-    if doc_override is .Some(d) && d.secured {
+    let is_secured = match doc_override {
+        .Some(d) if d.secured => true,
+        _ => cfg.bearer_auth && cfg.auto_bearer_auth && !ep.is_public,
+    }
+    if is_secured {
         let sec_item = std.json.object()
         let empty_scopes: Vec<std.json.Value> = []
         sec_item.push("bearerAuth", std.json.Value.List { items: empty_scopes.items })
@@ -323,9 +356,12 @@ priv fn oapi_build_operation(
 
     let params_list: Vec<std.json.Value> = []
     let body_param: Option<http.ParamContract> = .None
+    let form_params: Vec<http.ParamContract> = []
     for p in ep.params {
         if p.location is .Body {
             body_param = .Some(p.clone())
+        } else if p.location is .Form {
+            form_params.push(p.clone())
         } else if oapi_param_in(p.location) is .Some(loc_str) {
             if p.location is .Query {
                 if schemas.get_view(p.type_name) is .Some(raw_schema) {
@@ -351,6 +387,35 @@ priv fn oapi_build_operation(
         content.push("application/json", std.json.ObjectBuilder.finish(move media))
         rb.push("content", std.json.ObjectBuilder.finish(move content))
         op.push("requestBody", std.json.ObjectBuilder.finish(move rb))
+    } else if !form_params.is_empty() {
+        let form_schema: std.json.Value = if form_params.len() == 1u64
+            && schemas.contains(form_params[0u64].type_name.trim()) {
+            oapi_schema_for_type(form_params[0u64].type_name, schemas)
+        } else {
+            let obj = std.json.object()
+            obj.push("type", oapi_str("object"))
+            let props = std.json.object()
+            let reqs: Vec<std.json.Value> = []
+            for fp in form_params {
+                props.push(fp.wire_name, oapi_schema_for_type(fp.type_name, schemas))
+                if fp.required {
+                    reqs.push(oapi_str(fp.wire_name))
+                }
+            }
+            obj.push("properties", std.json.ObjectBuilder.finish(move props))
+            if !reqs.is_empty() {
+                obj.push("required", std.json.Value.List { items: reqs.items })
+            }
+            std.json.ObjectBuilder.finish(move obj)
+        }
+        let rb = std.json.object()
+        rb.push("required", std.json.Value.Bool { value: true })
+        let media = std.json.object()
+        media.push("schema", form_schema)
+        let content = std.json.object()
+        content.push("application/x-www-form-urlencoded", std.json.ObjectBuilder.finish(move media))
+        rb.push("content", std.json.ObjectBuilder.finish(move content))
+        op.push("requestBody", std.json.ObjectBuilder.finish(move rb))
     }
 
     let responses = std.json.object()
@@ -368,7 +433,7 @@ priv fn oapi_build_operation(
     }
     responses.push(ok_status, std.json.ObjectBuilder.finish(move ok_resp))
 
-    if body_param is .Some(_) {
+    if body_param is .Some(_) || !form_params.is_empty() {
         responses.push("422", oapi_validation_error_response("Validation Error", schemas))
     }
     if doc_override is .Some(d) {
@@ -413,7 +478,7 @@ pub fn generate_openapi(
     let effective_schemas = reg.schemas.clone()
     let has_body_endpoint = for ep in contract.endpoints {
         let found = for p in ep.params {
-            if p.location is .Body { break true }
+            if p.location is .Body || p.location is .Form { break true }
         } else {
             false
         }

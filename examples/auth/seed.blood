@@ -280,12 +280,3 @@ pub fn run_seed_cli(args: Vec<str>, db_path: str) -> u8
     }
     0u8
 }
-
-/// Standalone seed entrypoint: `blood run auth_example.seed_main -- [all|users|superuser|set-superuser]`.
-pub fn seed_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
-    let db_path = match std.sys.Env.var("HEME_AUTH_DB") {
-        .Some(v) if !v.trim().is_empty() => v.trim(),
-        _ => "./heme_auth.db",
-    }
-    run_seed_cli(std.os.args(), db_path)
-}

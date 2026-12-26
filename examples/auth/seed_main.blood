@@ -1,0 +1,12 @@
+/// Standalone seed entrypoint: `blood run auth_example.seed.main -- [all|users|superuser|set-superuser]`.
+namespace auth_example.seed
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let db_path = match std.sys.Env.var("HEME_AUTH_DB") {
+            .Some(v) if !v.trim().is_empty() => v.trim(),
+            _ => "./heme_auth.db",
+        }
+        auth_example.run_seed_cli(std.os.args(), db_path)
+    }
+}

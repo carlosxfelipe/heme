@@ -52,3 +52,24 @@ test "scalar_response emits security and CSP headers" {
     assert report_only.header("Content-Security-Policy") is .None
     assert report_only.header("Content-Security-Policy-Report-Only") is .Some(_)
 }
+
+test "scalar renders persist_auth, hide_models, hide_download_button, and default_open_all_tags" {
+    let out = scalar_render_html(ScalarConfig {
+        persist_auth: true,
+        hide_models: true,
+        hide_download_button: true,
+        default_open_all_tags: true,
+    })
+    assert out.contains("persistAuth")
+    assert out.contains("hideModels")
+    assert out.contains("hideDownloadButton")
+    assert out.contains("defaultOpenAllTags")
+}
+
+test "scalar_response appends connect_src origins to CSP connect-src" {
+    let resp = scalar_response(ScalarConfig {
+        connect_src: ["http://127.0.0.1:3000", "https://api.example.com"],
+    })
+    let csp = resp.header("Content-Security-Policy") ?? ""
+    assert csp.contains("connect-src 'self' https://proxy.scalar.com http://127.0.0.1:3000 https://api.example.com;")
+}
