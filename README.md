@@ -17,10 +17,10 @@
 FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.23`), featuring:
 
 - **Declarative typed routes** via `@derive(http.Api)`
-- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)`
-- **Compile-time DTO validation** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `nested`, `422` JSON responses)
-- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `AuthGuard` / `AuthGuardApp`, `bearer_token`) and OpenAPI `bearerAuth` (`bearer_auth`, `OperationDoc.secured`)
-- **Scalar API Reference** at `/docs` with SRI, CSP, and security headers
+- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)` (constraints, `Map<str, V>`, `Form`, auto `422` `ValidationError`)
+- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `nested`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
+- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `bearer_token`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
+- **Scalar API Reference** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, CSP (`connect_src`), and security headers
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 - **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC, and Scalar docs
 
@@ -35,14 +35,16 @@ heme/
 │   ├── schema_tests.blood
 │   ├── validate.blood           # @derive(Validate) compile-time DTO validator (422 JSON)
 │   ├── validate_tests.blood
+│   ├── errors.blood             # FastAPI-style HttpException, HttpErrorDetail, raise_http
 │   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood
-│   ├── docs.blood               # Reusable DocsApp middleware wrapping any http.App
-│   └── middleware.blood         # SecurityHeadersApp, RequestIdApp, AuthGuard/AuthGuardApp, bearer_token
+│   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, ETag/304, CORS)
+│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, Health, RateLimit, Timing/Log
+│   └── middleware_tests.blood   # Unit and loopback tests for middlewares, HttpException, OpenAPI
 └── examples/
     ├── todos/                   # Todo List CRUD example (`heme_todos`, port 3000)
-    └── auth/                    # JWT, Argon2id, OTP reset & Admin RBAC example (`heme_auth`, port 8000)
+    └── auth/                    # JWT, Argon2id, OTP reset, seed CLI & Admin RBAC example (`heme_auth`, port 8000)
 ```
 
 ## Run the Examples

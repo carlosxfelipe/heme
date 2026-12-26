@@ -11,15 +11,16 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 
 | Path | What |
 | --- | --- |
-| `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`) |
+| `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`, JSON Schema constraints, `Map<str, V>`) |
 | `src/validate.blood` | Compile-time `@derive(heme.Validate)` DTO validator (`422` JSON errors) |
-| `src/openapi.blood` | OpenAPI 3.1.0 generator (`http.ApiContract` + `bearerAuth` + `SchemaRegistry`) |
-| `src/scalar.blood` | Scalar UI HTML renderer, SRI, CSP, and security headers |
-| `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json`, CORS) |
-| `src/middleware.blood` | `SecurityHeadersApp`, `RequestIdApp`, `AuthGuard`/`AuthGuardApp`, `bearer_token` |
-| `src/*_tests.blood` | Unit tests for schema derivation, validation, and Scalar rendering/headers |
+| `src/errors.blood` | FastAPI-style `HttpException`, `HttpErrorDetail`, and `raise_http` (`fails { http.Answered }`) |
+| `src/openapi.blood` | OpenAPI 3.1.0 generator (`ApiContract`, `auto_bearer_auth`, `Form`, auto `422` `ValidationError`, `SchemaRegistry`) |
+| `src/scalar.blood` | Scalar UI HTML renderer, UX options, SRI, CSP (`connect_src`), and security headers |
+| `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + `ETag`/`304`, `cors_config`) |
+| `src/middleware.blood` | `SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `bearer_token` |
+| `src/*_tests.blood` | Unit and loopback tests for schema, validation, Scalar, middlewares, `HttpException`, and OpenAPI |
 | `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `main.blood`, tests) |
-| `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API & tests) |
+| `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API, `seed_main.blood`, tests) |
 | `package.blood`, `workspace.blood` | Library and workspace manifests (`src: "src"`, `members: [".", "examples/*"]`) |
 
 ## Commands
@@ -29,6 +30,7 @@ blood check                         # types, ownership, and effect checks across
 blood lint                          # static lint checks
 blood test                          # unit and zero-socket loopback tests
 blood run todos_example.main        # start the Todo API example on :3000
+blood run auth_example.seed.main -- all  # seed demo users & admin@example.com
 blood run auth_example.main         # start the Auth API example on :8000
 blood build todos_example.main      # compile native release binary
 blood build auth_example.main       # compile auth example binary
@@ -42,4 +44,5 @@ blood build auth_example.main       # compile auth example binary
 - **Test both success and failure paths without sockets.** Use `http.Call.Loopback` and `http.call` for route tests (including `404` and `422` validation paths). Ensure a test fails without the change it covers.
 - **Do not hand-edit tool-managed files.** Update dependencies via `blood pkg`, not by manually editing `package.lock` or `.blood/`.
 - **Blood syntax reminders.** There are no imports (qualify names like `heme.*`, `http.*`, `std.*`); `let` is already mutable (never write `let mut`); `mut` and `move` belong at both the parameter and call site; mark internal helpers `priv`.
+- **Keep `AGENTS.md` and `README.md` in sync.** Whenever you add, remove, or rename files, public APIs/middlewares, entrypoints, or CLI commands, update `Where things are` / `Commands` in `AGENTS.md` and the feature bullets / `Workspace Structure` tree in `README.md` before finishing.
 - **Keep claims factual.** Run `blood check`, `blood lint`, and `blood test` after edits and report only what actually ran and passed.
