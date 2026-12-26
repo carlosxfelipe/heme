@@ -1,0 +1,250 @@
+/// Unit and zero-socket loopback tests for FastAPI-style `HttpException`, OpenAPI 422
+/// `ValidationError`, `CorsApp`, `DocsApp` ETag/304, `HealthApp`, `HealthReadyApp`, and `RateLimitApp`.
+namespace heme
+
+@derive(std.Json, Schema, Validate)
+priv struct EchoIn {
+    @Validate(non_empty: true, min_len: 2)
+    pub msg: str
+}
+
+@derive(std.Json, Schema)
+priv struct EchoOut {
+    pub msg: str
+}
+
+@derive(http.Api)
+priv service TestEchoApi {
+    @http.post(path: "/echo", status: 201)
+    @http.body(input)
+    fn echo(input: EchoIn) -> EchoOut fails { http.Answered }
+
+    @http.get(path: "/items/{id}")
+    fn item(id: u64) -> EchoOut fails { http.Answered }
+
+    @http.get(path: "/protected")
+    fn secret() -> EchoOut fails { http.Answered }
+}
+
+priv layer TestEchoLive: TestEchoApi {
+    fn echo(input: EchoIn) -> EchoOut fails { http.Answered } {
+        validate_or_422(input)?
+        EchoOut { msg: input.msg.clone() }
+    }
+
+    fn item(id: u64) -> EchoOut fails { http.Answered } {
+        if id == 0u64 {
+            raise_http<EchoOut>(404u16, "Item not found")?
+        }
+        EchoOut { msg: "item-${id}" }
+    }
+
+    fn secret() -> EchoOut fails { http.Answered } {
+        HttpException { status_code: 401u16, detail: "Not authenticated" }
+            .with_header("WWW-Authenticate", "Bearer")
+            .raise<EchoOut>()?
+    }
+}
+
+priv layer ReadyYes: ReadinessCheck {
+    fn is_ready() -> bool { true }
+}
+
+priv layer ReadyNo: ReadinessCheck {
+    fn is_ready() -> bool { false }
+}
+
+priv fn release_u64_atomic(move a: std.sync.Shared<std.sync.Atomic<u64>>) {
+    std.sync.Shared.release_atomic(move a)
+}
+
+priv layer FixedClock(move t: std.sync.Shared<std.sync.Atomic<u64>>): RateLimitClock {
+    defer release_u64_atomic(move t)
+
+    fn now_secs() -> u64 {
+        std.sync.Shared.with(t, { a => a.load(std.sync.Ordering.Relaxed) })
+    }
+}
+
+test "HttpException and raise_http emit FastAPI-style detail JSON and headers" {
+    provide { TestEchoLive, TestEchoApi.Http.App } {
+        let missing = http.call(.Get, "/items/0")
+        assert missing.status == 404u16
+        let missing_body = std.text.from_utf8_slice(missing.body.as_bytes())?
+        assert missing_body == r#"{"detail":"Item not found"}"#
+
+        let unauth = http.call(.Get, "/protected")
+        assert unauth.status == 401u16
+        assert unauth.header("WWW-Authenticate") == .Some("Bearer")
+        let unauth_body = std.text.from_utf8_slice(unauth.body.as_bytes())?
+        assert unauth_body == r#"{"detail":"Not authenticated"}"#
+
+        let ok = http.call(.Get, "/items/7")
+        assert ok.status == 200u16
+        let ok_body = std.text.from_utf8_slice(ok.body.as_bytes())?
+        assert ok_body == r#"{"msg":"item-7"}"#
+    }
+}
+
+test "generate_openapi auto-registers ValidationError for 422 on body endpoints" {
+    let reg = SchemaRegistry.new()
+    reg.add<EchoIn>()
+    reg.add<EchoOut>()
+
+    let raw = generate_openapi(TestEchoApi.Http.contract(), OpenApiConfig { title: "Echo" }, reg, [])
+    let doc = std.json.decode<std.json.Value>(raw)?
+
+    let echo_422 = doc.get("paths")?.get("/echo")?.get("post")?.get("responses")?.get("422")?
+    let ref_str = echo_422.get("content")?.get("application/json")?.get("schema")?.get("$$ref")?.as_str()
+    assert ref_str == .Some("#/components/schemas/ValidationError")
+
+    let schemas = doc.get("components")?.get("schemas")?
+    assert (try schemas.get("ValidationError")) is .Ok(_)
+    assert (try schemas.get("FieldError")) is .Ok(_)
+}
+
+test "CorsApp enforces allow_origins, credentials, and preflight" {
+    let cors_cfg = http.CorsConfig {
+        allow_origins: ["https://app.example.com"],
+        allow_methods: "GET, POST, OPTIONS",
+        allow_headers: "Authorization, Content-Type, X-Request-Id",
+        allow_credentials: true,
+        max_age_secs: .Some(600u64),
+    }
+
+    provide { TestEchoLive, TestEchoApi.Http.App, CorsApp(cors_cfg) } {
+        let allowed_pre = http.call(
+            .Options,
+            "/items/1",
+            "Origin: https://app.example.com\r\n",
+        )
+        assert allowed_pre.status == 204u16
+        assert allowed_pre.header("Access-Control-Allow-Origin") == .Some("https://app.example.com")
+        assert allowed_pre.header("Access-Control-Allow-Credentials") == .Some("true")
+        assert allowed_pre.header("Access-Control-Max-Age") == .Some("600")
+
+        let blocked_pre = http.call(
+            .Options,
+            "/items/1",
+            "Origin: https://evil.example.com\r\n",
+        )
+        assert blocked_pre.status == 204u16
+        assert blocked_pre.header("Access-Control-Allow-Origin") is .None
+
+        let allowed_get = http.call(
+            .Get,
+            "/items/1",
+            "Origin: https://app.example.com\r\n",
+        )
+        assert allowed_get.status == 200u16
+        assert allowed_get.header("Access-Control-Allow-Origin") == .Some("https://app.example.com")
+        assert allowed_get.header("Vary") == .Some("Origin")
+    }
+}
+
+test "DocsApp emits ETag, returns 304 on If-None-Match, and honors cors_config" {
+    let reg = SchemaRegistry.new()
+    reg.add<EchoIn>()
+    reg.add<EchoOut>()
+    let spec = generate_openapi(TestEchoApi.Http.contract(), OpenApiConfig { title: "Echo" }, reg, [])
+    let opts = DocsOptions {
+        cors_config: .Some(http.CorsConfig {
+            allow_origins: ["https://docs.example.com"],
+        }),
+    }
+
+    provide { TestEchoLive, TestEchoApi.Http.App, DocsApp(spec, opts) } {
+        let spec_resp = http.call(.Get, "/openapi.json", "Origin: https://docs.example.com\r\n")
+        assert spec_resp.status == 200u16
+        assert spec_resp.header("Access-Control-Allow-Origin") == .Some("https://docs.example.com")
+        let etag = match spec_resp.header("ETag") {
+            .Some(v) => v,
+            .None => {
+                assert false
+                ""
+            },
+        }
+        assert !etag.is_empty()
+
+        let not_mod = http.call(
+            .Get,
+            "/openapi.json",
+            "Origin: https://docs.example.com\r\nIf-None-Match: ${etag}\r\n",
+        )
+        assert not_mod.status == 304u16
+        assert not_mod.header("ETag") == .Some(etag)
+        assert not_mod.header("Access-Control-Allow-Origin") == .Some("https://docs.example.com")
+        assert not_mod.body.as_bytes().is_empty()
+
+        let stale = http.call(.Get, "/openapi.json", "If-None-Match: \"mismatch\"\r\n")
+        assert stale.status == 200u16
+    }
+}
+
+test "HealthApp and HealthReadyApp serve liveness and readiness probes" {
+    provide { TestEchoLive, TestEchoApi.Http.App, HealthApp(HealthOptions {}) } {
+        let live = http.call(.Get, "/health")
+        assert live.status == 200u16
+        let live_body = std.text.from_utf8_slice(live.body.as_bytes())?
+        assert live_body == r#"{"status":"ok"}"#
+    }
+
+    provide { TestEchoLive, TestEchoApi.Http.App, ReadyYes, HealthReadyApp(HealthOptions {}) } {
+        let ready = http.call(.Get, "/ready")
+        assert ready.status == 200u16
+    }
+
+    provide { TestEchoLive, TestEchoApi.Http.App, ReadyNo, HealthReadyApp(HealthOptions {}) } {
+        let not_ready = http.call(.Get, "/ready")
+        assert not_ready.status == 503u16
+        let body = std.text.from_utf8_slice(not_ready.body.as_bytes())?
+        assert body == r#"{"status":"unavailable"}"#
+    }
+}
+
+test "RateLimitApp enforces fixed window, per-key isolation, and window reset" {
+    let clock = std.sync.Shared.new_atomic<u64>(100u64)
+    defer std.sync.Shared.release_atomic(move clock)
+
+    let rl_cfg = RateLimitConfig {
+        max_requests: 2u64,
+        window_secs: 10u64,
+        key_header: "X-Client-Key",
+        path_prefix: "/items/",
+    }
+
+    let clock_layer = clock.share()
+    provide { TestEchoLive, TestEchoApi.Http.App, FixedClock(move clock_layer), RateLimitApp(rl_cfg) } {
+        // Non-matching prefix bypasses rate limiter.
+        let unlim = http.call(.Get, "/protected")
+        assert unlim.status == 401u16
+        assert unlim.header("X-RateLimit-Limit") is .None
+
+        let r1 = http.call(.Get, "/items/1", "X-Client-Key: alice\r\n")
+        assert r1.status == 200u16
+        assert r1.header("X-RateLimit-Limit") == .Some("2")
+        assert r1.header("X-RateLimit-Remaining") == .Some("1")
+
+        let r2 = http.call(.Get, "/items/1", "X-Client-Key: alice\r\n")
+        assert r2.status == 200u16
+        assert r2.header("X-RateLimit-Remaining") == .Some("0")
+
+        let r3 = http.call(.Get, "/items/1", "X-Client-Key: alice\r\n")
+        assert r3.status == 429u16
+        assert r3.header("Retry-After") == .Some("10")
+        assert r3.header("X-RateLimit-Remaining") == .Some("0")
+        let r3_body = std.text.from_utf8_slice(r3.body.as_bytes())?
+        assert r3_body == r#"{"detail":"Too Many Requests"}"#
+
+        // Separate client key has an independent bucket.
+        let bob = http.call(.Get, "/items/1", "X-Client-Key: bob\r\n")
+        assert bob.status == 200u16
+        assert bob.header("X-RateLimit-Remaining") == .Some("1")
+
+        // Advance clock into next window [110, 120): alice resets.
+        std.sync.Shared.with(clock, { a => a.store(110u64, std.sync.Ordering.Relaxed) })
+        let r4 = http.call(.Get, "/items/1", "X-Client-Key: alice\r\n")
+        assert r4.status == 200u16
+        assert r4.header("X-RateLimit-Remaining") == .Some("1")
+    }
+}

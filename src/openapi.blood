@@ -240,17 +240,39 @@ priv fn oapi_find_doc(docs: [OperationDoc], operation: str) -> Option<OperationD
     .None
 }
 
-priv fn oapi_error_response(desc: str, schemas: Map<str, str>) -> std.json.Value {
+priv fn oapi_schema_response(desc: str, schema_name: str, schemas: Map<str, str>) -> std.json.Value {
     let r = std.json.object()
     r.push("description", oapi_str(desc))
-    if schemas.contains("ErrorResponse") {
+    if !schema_name.is_empty() && schemas.contains(schema_name) {
         let ct = std.json.object()
         let media = std.json.object()
-        media.push("schema", oapi_schema_for_type("ErrorResponse", schemas))
+        media.push("schema", oapi_schema_for_type(schema_name, schemas))
         ct.push("application/json", std.json.ObjectBuilder.finish(move media))
         r.push("content", std.json.ObjectBuilder.finish(move ct))
     }
     std.json.ObjectBuilder.finish(move r)
+}
+
+priv fn oapi_error_response(desc: str, schemas: Map<str, str>) -> std.json.Value {
+    let schema_name = if schemas.contains("ErrorResponse") {
+        "ErrorResponse"
+    } else if schemas.contains("HttpErrorDetail") {
+        "HttpErrorDetail"
+    } else {
+        ""
+    }
+    oapi_schema_response(desc, schema_name, schemas)
+}
+
+priv fn oapi_validation_error_response(desc: str, schemas: Map<str, str>) -> std.json.Value {
+    let schema_name = if schemas.contains("ValidationError") {
+        "ValidationError"
+    } else if schemas.contains("ErrorResponse") {
+        "ErrorResponse"
+    } else {
+        ""
+    }
+    oapi_schema_response(desc, schema_name, schemas)
 }
 
 priv fn oapi_build_operation(
@@ -347,7 +369,7 @@ priv fn oapi_build_operation(
     responses.push(ok_status, std.json.ObjectBuilder.finish(move ok_resp))
 
     if body_param is .Some(_) {
-        responses.push("422", oapi_error_response("Unprocessable Entity", schemas))
+        responses.push("422", oapi_validation_error_response("Validation Error", schemas))
     }
     if doc_override is .Some(d) {
         for err_doc in d.errors {
@@ -388,6 +410,21 @@ pub fn generate_openapi(
         root.push("servers", std.json.Value.List { items: srv_list.items })
     }
 
+    let effective_schemas = reg.schemas.clone()
+    let has_body_endpoint = for ep in contract.endpoints {
+        let found = for p in ep.params {
+            if p.location is .Body { break true }
+        } else {
+            false
+        }
+        if found { break true }
+    } else {
+        false
+    }
+    if has_body_endpoint {
+        Schema.register_schemas<ValidationError>(mut effective_schemas)
+    }
+
     let paths = std.json.object()
     let eps = contract.endpoints
     for i in 0u64..eps.len() {
@@ -403,7 +440,7 @@ pub fn generate_openapi(
                 let ep = eps[j]
                 if ep.path == p {
                     let m = oapi_method_lower(ep.method)
-                    path_item.push(m, oapi_build_operation(ep, cfg, reg.schemas, docs))
+                    path_item.push(m, oapi_build_operation(ep, cfg, effective_schemas, docs))
                 }
             }
             paths.push(p, std.json.ObjectBuilder.finish(move path_item))
@@ -411,11 +448,11 @@ pub fn generate_openapi(
     }
     root.push("paths", std.json.ObjectBuilder.finish(move paths))
 
-    if !reg.schemas.is_empty() || cfg.bearer_auth {
+    if !effective_schemas.is_empty() || cfg.bearer_auth {
         let components = std.json.object()
-        if !reg.schemas.is_empty() {
+        if !effective_schemas.is_empty() {
             let schemas_obj = std.json.object()
-            reg.schemas.for_each { k, raw =>
+            effective_schemas.for_each { k, raw =>
                 schemas_obj.push(k, oapi_parse_json(raw))
             }
             components.push("schemas", std.json.ObjectBuilder.finish(move schemas_obj))

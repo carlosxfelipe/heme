@@ -12,7 +12,49 @@ pub struct DocsOptions {
     pub openapi_url: str = "/openapi.json"
     pub redirect_root: bool = true
     pub cors: bool = true
+    /// Optional explicit Fetch CORS policy (`http.CorsConfig`). When `Some`, supersedes the permissive `*` fallback of `cors: true`.
+    pub cors_config: Option<http.CorsConfig> = .None
+    /// Emits `ETag` / `Cache-Control` and handles `If-None-Match` (`304 Not Modified`) for `openapi_url`.
+    pub etag: bool = true
     pub scalar: ScalarConfig = ScalarConfig {}
+}
+
+@overflow(wrap)
+priv fn fnv1a_64(raw: str) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0u64..raw.len() {
+        h = (h ^ raw.byte(i).to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+priv fn u64_hex(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    loop (i: u64 = 0u64) {
+        if i >= 16u64 { break }
+        let nib = (v >> (60u64 - i * 4u64)) & 15u64
+        out.push(digits[nib..(nib + 1u64)])
+        continue(i + 1u64)
+    }
+    out
+}
+
+priv fn compute_etag(raw: str) -> str {
+    "\"${u64_hex(fnv1a_64(raw))}-${raw.len()}\""
+}
+
+priv fn etag_matches(header_val: str, target_etag: str) -> bool {
+    for part in header_val.split(",") {
+        let token = part.trim()
+        if token == "*" || token == target_etag {
+            return true
+        }
+        if token.starts_with("W/") && token[2u64..].trim() == target_etag {
+            return true
+        }
+    }
+    false
 }
 
 priv fn apply_cors_headers(move resp: http.Response) -> http.Response {
@@ -21,9 +63,27 @@ priv fn apply_cors_headers(move resp: http.Response) -> http.Response {
         .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 }
 
+priv fn finalize_docs_cors(req: http.Request, move resp: http.Response, options: DocsOptions) -> http.Response {
+    match options.cors_config {
+        .Some(cfg) => {
+            req.apply_cors(mut resp, cfg)
+            resp
+        },
+        .None => {
+            if options.cors {
+                apply_cors_headers(move resp)
+            } else {
+                resp
+            }
+        },
+    }
+}
+
 /// Middleware layer wrapping an inner `http.App` (for example `TodosApi.Http.App`)
 /// to serve `/openapi.json` and interactive Scalar documentation at `/docs`.
 pub layer DocsApp(openapi_json: str, options: DocsOptions): http.App needs { http.App } {
+    let spec_etag: str = compute_etag(openapi_json)
+
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
         if options.redirect_root {
@@ -45,20 +105,34 @@ pub layer DocsApp(openapi_json: str, options: DocsOptions): http.App needs { htt
             return scalar_response(scalar_cfg)
         }
         if req.route_id() == DOCS_ROUTE_SPEC {
-            return http.Response.text(200u16, openapi_json.clone())
+            if options.etag {
+                if req.header("If-None-Match") is .Some(inm) && etag_matches(inm, spec_etag) {
+                    let not_mod = http.Response.empty(304u16)
+                        .with_header("ETag", spec_etag)
+                        .with_header("Cache-Control", "public, max-age=0, must-revalidate")
+                    return finalize_docs_cors(req, move not_mod, options)
+                }
+            }
+            let spec_resp = http.Response.text(200u16, openapi_json.clone())
                 .with_content_type("application/json; charset=utf-8")
                 .with_header("X-Content-Type-Options", "nosniff")
+            if options.etag {
+                spec_resp = spec_resp
+                    .with_header("ETag", spec_etag)
+                    .with_header("Cache-Control", "public, max-age=0, must-revalidate")
+            }
+            return finalize_docs_cors(req, move spec_resp, options)
         }
 
-        if options.cors && req.method() is .Options {
+        if options.cors_config is .Some(cfg) {
+            if req.cors_preflight(cfg) is .Some(pre) {
+                return pre
+            }
+        } else if options.cors && req.method() is .Options {
             return apply_cors_headers(http.Response.no_content())
         }
 
         let resp = http.App.handle(mut req)
-        if options.cors {
-            apply_cors_headers(move resp)
-        } else {
-            resp
-        }
+        finalize_docs_cors(req, move resp, options)
     }
 }

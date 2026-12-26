@@ -21,14 +21,15 @@ test "todos_openapi_json emits valid OpenAPI 3.1 with paths, query params, and c
     assert p0.get("in")?.as_str() == .Some("query")
     assert p1.get("in")?.as_str() == .Some("query")
 
-    // POST /todos documents CreateTodo requestBody, 201 response, and 422 validation error.
+    // POST /todos documents CreateTodo requestBody, 201 response, and 422 ValidationError schema.
     let create_op = todos_path.get("post")?
     let rb = create_op.get("requestBody")?
     let rb_schema = rb.get("content")?.get("application/json")?.get("schema")?
     assert rb_schema.get("$$ref")?.as_str() == .Some("#/components/schemas/CreateTodo")
     let create_resps = create_op.get("responses")?
     assert (try create_resps.get("201")) is .Ok(_)
-    assert (try create_resps.get("422")) is .Ok(_)
+    let r422_schema = create_resps.get("422")?.get("content")?.get("application/json")?.get("schema")?
+    assert r422_schema.get("$$ref")?.as_str() == .Some("#/components/schemas/ValidationError")
 
     // GET /todos/{id} documents path parameter and 404 error.
     let by_id = paths.get("/todos/{id}")?

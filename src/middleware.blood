@@ -71,7 +71,225 @@ pub layer AuthGuardApp: http.App needs { http.App, AuthGuard } {
     }
 }
 
+/// Middleware layer enforcing CORS policy via `http.CorsConfig` (FastAPI `CORSMiddleware` style).
+pub layer CorsApp(config: http.CorsConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.cors_preflight(config) is .Some(preflight) {
+            return preflight
+        }
+        let resp = http.App.handle(mut req)
+        req.apply_cors(mut resp, config)
+        resp
+    }
+}
+
 /// Extracts a `Bearer <token>` from `req`, returning `None` when absent or malformed.
 pub fn bearer_token(req: http.Request) -> Option<str> {
     req.bearer()
+}
+
+// ── Health & Readiness middleware ───────────────────────────────────────────────────────────
+
+priv const HEALTH_ROUTE_LIVE: u32 = 2147418116u32
+priv const HEALTH_ROUTE_READY: u32 = 2147418117u32
+
+/// JSON response payload returned by [[HealthApp]] and [[HealthReadyApp]].
+@derive(std.Json, Eq, Show, Schema)
+pub struct HealthStatus {
+    pub status: str
+}
+
+/// Route paths for [[HealthApp]] and [[HealthReadyApp]].
+pub struct HealthOptions {
+    pub health_url: str = "/health"
+    pub ready_url: str = "/ready"
+}
+
+/// Readiness probe hook used by [[HealthReadyApp]].
+pub service ReadinessCheck {
+    fn is_ready() -> bool
+}
+
+/// Middleware layer exposing a lightweight `/health` liveness endpoint (`200 {"status":"ok"}`).
+pub layer HealthApp(options: HealthOptions): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        if !options.health_url.is_empty() {
+            b.add(.Get, options.health_url, HEALTH_ROUTE_LIVE)?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == HEALTH_ROUTE_LIVE {
+            return http.Response.json(200u16, HealthStatus { status: "ok" })
+        }
+        http.App.handle(mut req)
+    }
+}
+
+/// Middleware layer exposing both `/health` (liveness) and `/ready` (backed by [[ReadinessCheck]]).
+pub layer HealthReadyApp(options: HealthOptions): http.App needs { http.App, ReadinessCheck } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        if !options.health_url.is_empty() {
+            b.add(.Get, options.health_url, HEALTH_ROUTE_LIVE)?
+        }
+        if !options.ready_url.is_empty() {
+            b.add(.Get, options.ready_url, HEALTH_ROUTE_READY)?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == HEALTH_ROUTE_LIVE {
+            return http.Response.json(200u16, HealthStatus { status: "ok" })
+        }
+        if req.route_id() == HEALTH_ROUTE_READY {
+            if ReadinessCheck.is_ready() {
+                return http.Response.json(200u16, HealthStatus { status: "ok" })
+            }
+            return http.Response.json(503u16, HealthStatus { status: "unavailable" })
+        }
+        http.App.handle(mut req)
+    }
+}
+
+// ── Fixed-window Rate Limiting middleware ───────────────────────────────────────────────────
+
+/// Clock source (seconds) used by [[RateLimitApp]].
+pub service RateLimitClock {
+    fn now_secs() -> u64
+}
+
+/// Configuration for [[RateLimitApp]] fixed-window rate limiting.
+pub struct RateLimitConfig {
+    pub max_requests: u64 = 60u64
+    pub window_secs: u64 = 60u64
+    pub key_header: str = ""
+    pub path_prefix: str = ""
+}
+
+@derive(Copy)
+priv struct RateBucket {
+    pub window_start: u64
+    pub count: u64
+}
+
+priv struct RateLimitState {
+    pub buckets: Map<str, RateBucket>
+}
+
+priv fn new_rate_limit_state() -> std.sync.Shared<std.sync.Mutex<RateLimitState>> {
+    std.sync.Shared.new_mutex<RateLimitState>(RateLimitState { buckets: Map.new() })
+}
+
+priv fn release_rate_limit_state(move s: std.sync.Shared<std.sync.Mutex<RateLimitState>>) {
+    std.sync.Shared.release_mutex(move s)
+}
+
+priv fn first_header_token(raw: str) -> str {
+    let head = match (try raw.find(",")) {
+        .Ok(idx) => raw[..idx].trim(),
+        .Err(_) => raw.trim(),
+    }
+    head
+}
+
+priv fn resolve_rate_limit_key(req: http.Request, key_header: str) -> str {
+    if !key_header.is_empty() {
+        if req.header(key_header) is .Some(v) {
+            let tok = first_header_token(v)
+            if !tok.is_empty() { return tok }
+        }
+        return "anonymous"
+    }
+    if req.header("X-Forwarded-For") is .Some(xff) {
+        let tok = first_header_token(xff)
+        if !tok.is_empty() { return tok }
+    }
+    "global"
+}
+
+priv fn matches_rate_limit_prefix(req: http.Request, prefix: str) -> bool {
+    if prefix.is_empty() {
+        return true
+    }
+    match (try std.text.from_utf8_slice(req.path())) {
+        .Ok(path) => path.starts_with(prefix),
+        .Err(_) => false,
+    }
+}
+
+priv fn prune_stale_buckets(mut buckets: Map<str, RateBucket>, current_window: u64) {
+    let stale_keys: Vec<str> = []
+    buckets.for_each { k, b =>
+        if b.window_start != current_window {
+            stale_keys.push(k.clone())
+        }
+    }
+    for k in stale_keys {
+        let _ = buckets.remove(k)
+    }
+}
+
+/// Middleware layer enforcing in-memory fixed-window rate limits per client key.
+pub layer RateLimitApp(config: RateLimitConfig): http.App needs { http.App, RateLimitClock } {
+    let state: std.sync.Shared<std.sync.Mutex<RateLimitState>> = new_rate_limit_state()
+    defer release_rate_limit_state(move state)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if !matches_rate_limit_prefix(req, config.path_prefix) {
+            return http.App.handle(mut req)
+        }
+
+        let window = if config.window_secs == 0u64 { 1u64 } else { config.window_secs }
+        let now = RateLimitClock.now_secs()
+        let window_start = (now / window) * window
+        let reset_at = window_start + window
+        let retry_after = reset_at - now
+        let key = resolve_rate_limit_key(req, config.key_header)
+
+        let (allowed, remaining) = std.sync.Shared.with_mutex(state, { mut s =>
+            if s.buckets.len() >= 256u64 {
+                prune_stale_buckets(mut s.buckets, window_start)
+            }
+            let current: RateBucket = match s.buckets.lookup(key) {
+                .Some(b) if b.window_start == window_start => b,
+                _ => RateBucket { window_start, count: 0u64 },
+            }
+            if current.count >= config.max_requests {
+                (false, 0u64)
+            } else {
+                let next_count = current.count + 1u64
+                s.buckets.insert(key.clone(), RateBucket { window_start, count: next_count })
+                let rem = if config.max_requests > next_count {
+                    config.max_requests - next_count
+                } else {
+                    0u64
+                }
+                (true, rem)
+            }
+        })
+
+        if !allowed {
+            return HttpException { status_code: 429u16, detail: "Too Many Requests" }
+                .with_header("Retry-After", "${retry_after}")
+                .with_header("X-RateLimit-Limit", "${config.max_requests}")
+                .with_header("X-RateLimit-Remaining", "0")
+                .with_header("X-RateLimit-Reset", "${reset_at}")
+                .to_response()
+        }
+
+        let resp = http.App.handle(mut req)
+        resp.with_header("X-RateLimit-Limit", "${config.max_requests}")
+            .with_header("X-RateLimit-Remaining", "${remaining}")
+            .with_header("X-RateLimit-Reset", "${reset_at}")
+    }
 }

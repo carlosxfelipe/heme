@@ -14,3 +14,5 @@
 *.db-shm
 *.sqlite
 *.sqlite3
+.DS_Store
+
