@@ -93,6 +93,11 @@ Then open:
 - Scalar UI: `http://127.0.0.1:8000/api/v1/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:8000/api/v1/openapi.json`
 
+<p align="center">
+  <img src="preview/admin-users.png" alt="Heme Auth Admin Panel — Users list" width="49%">
+  <img src="preview/admin-user-detail.png" alt="Heme Auth Admin Panel — User detail" width="49%">
+</p>
+
 ### Streaming, Uploads & Sessions API (`examples/streaming`)
 
 ```sh
@@ -104,6 +109,10 @@ Then open:
 - Static Demo UI: `http://127.0.0.1:3001/` (redirects to `/app`)
 - Scalar UI: `http://127.0.0.1:3001/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:3001/openapi.json`
+
+<p align="center">
+  <img src="preview/streaming-app.png" alt="Heme Streaming, Multipart Upload & Session Demo" width="98%">
+</p>
 
 > **Pre-alpha notice:** Blood `0.0.25` (`std.crypto` and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
 
