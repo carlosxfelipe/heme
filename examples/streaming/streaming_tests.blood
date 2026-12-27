@@ -90,6 +90,8 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
     } {
         (try std.sys.Fs.make_dir_all("/srv/public"))?
         (try std.sys.Fs.write("/srv/public/index.html", std.bytes.of_str("<h1>Streaming UI</h1>")))?
+        (try std.sys.Fs.write("/srv/public/app.css", std.bytes.of_str("body{margin:0}")))?
+        (try std.sys.Fs.write("/srv/public/app.js", std.bytes.of_str("console.log('streaming')")))?
 
         // Root redirect + Static UI + traversal block
         let root_redir = http.call(.Get, "/")
@@ -100,6 +102,14 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
         assert page.status == 200u16
         assert page.content_type == "text/html; charset=utf-8"
         assert std.text.from_utf8_slice(page.body.as_bytes())? == "<h1>Streaming UI</h1>"
+
+        let css = http.call(.Get, "/app/app.css")
+        assert css.status == 200u16
+        assert css.content_type == "text/css; charset=utf-8"
+
+        let js = http.call(.Get, "/app/app.js")
+        assert js.status == 200u16
+        assert js.content_type == "text/javascript; charset=utf-8"
 
         let traversal = http.call(.Get, "/app/%2e%2e/secret.txt")
         assert traversal.status == 400u16
