@@ -29,6 +29,15 @@ pub struct OtpRecord {
 }
 
 @derive(Eq, Show)
+pub struct RefreshTokenRecord {
+    pub jti: str
+    pub user_id: str
+    pub expires_at: i64
+    pub revoked_at: Option<i64>
+    pub created_at: i64
+}
+
+@derive(Eq, Show)
 pub struct ListUsersQueryParams {
     pub q: str = ""
     pub is_active: Option<bool> = .None
@@ -77,8 +86,10 @@ pub service AuthStore {
     fn is_refresh_token_active(jti: str, now: i64) -> bool fails { StoreError }
     fn revoke_refresh_token(jti: str, now: i64) -> bool fails { StoreError }
     fn revoke_all_user_tokens(user_id: str, now: i64) -> i64 fails { StoreError }
+    fn list_user_tokens(user_id: str) -> Vec<RefreshTokenRecord> fails { StoreError }
     fn create_otp(id: str, user_id: str, code_hash: str, expires_at: i64, now: i64) fails { StoreError }
     fn get_latest_active_otp(user_id: str, now: i64) -> OtpRecord fails { StoreError }
+    fn list_user_otps(user_id: str, limit: u64) -> Vec<OtpRecord> fails { StoreError }
     fn increment_otp_attempts(otp_id: str) fails { StoreError }
     fn mark_otp_used(otp_id: str, now: i64) fails { StoreError }
     fn invalidate_user_otps(user_id: str, now: i64) fails { StoreError }
@@ -450,6 +461,28 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
         )?
     }
 
+    fn list_user_tokens(user_id: str) -> Vec<RefreshTokenRecord> fails { StoreError } {
+        let sql = """
+            SELECT jti, user_id, expires_at, revoked_at, created_at
+            FROM refresh_tokens
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT 50
+        """
+        let rows = query_db(box, sql, [bsqlite.OwnedVal.text(user_id)])?
+        let out: Vec<RefreshTokenRecord> = []
+        for i in 0u64..rows.len() {
+            out.push(RefreshTokenRecord {
+                jti: val_str_req(rows, i, 0u64)?,
+                user_id: val_str_req(rows, i, 1u64)?,
+                expires_at: val_i64_req(rows, i, 2u64)?,
+                revoked_at: val_i64_opt(rows, i, 3u64),
+                created_at: val_i64_req(rows, i, 4u64)?,
+            })
+        }
+        out
+    }
+
     fn create_otp(id: str, user_id: str, code_hash: str, expires_at: i64, now: i64) fails { StoreError } {
         let _ = exec_db(
             box,
@@ -485,6 +518,34 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
             used_at: val_i64_opt(rows, 0u64, 5u64),
             created_at: val_i64_req(rows, 0u64, 6u64)?,
         }
+    }
+
+    fn list_user_otps(user_id: str, limit: u64) -> Vec<OtpRecord> fails { StoreError } {
+        let sql = """
+            SELECT id, user_id, code_hash, expires_at, attempts, used_at, created_at
+            FROM password_reset_otps
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+        """
+        let rows = query_db(
+            box,
+            sql,
+            [bsqlite.OwnedVal.text(user_id), bsqlite.OwnedVal.Int(limit.to_i64())],
+        )?
+        let out: Vec<OtpRecord> = []
+        for i in 0u64..rows.len() {
+            out.push(OtpRecord {
+                id: val_str_req(rows, i, 0u64)?,
+                user_id: val_str_req(rows, i, 1u64)?,
+                code_hash: val_str_req(rows, i, 2u64)?,
+                expires_at: val_i64_req(rows, i, 3u64)?,
+                attempts: val_i64_req(rows, i, 4u64)?,
+                used_at: val_i64_opt(rows, i, 5u64),
+                created_at: val_i64_req(rows, i, 6u64)?,
+            })
+        }
+        out
     }
 
     fn increment_otp_attempts(otp_id: str) fails { StoreError } {

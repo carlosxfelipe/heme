@@ -86,6 +86,32 @@ pub struct RevokeSessionsOut {
     pub detail: str
 }
 
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct AdminTokenOut {
+    pub jti: str
+    pub created_at: i64
+    pub expires_at: i64
+    pub revoked_at: Option<i64>
+    pub is_revoked: bool
+    pub is_expired: bool
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct AdminOtpOut {
+    pub id: str
+    pub created_at: i64
+    pub expires_at: i64
+    pub attempts: i64
+    pub max_attempts: i64
+    pub status: str
+}
+
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct AdminUserActivityOut {
+    pub tokens: Vec<AdminTokenOut>
+    pub otps: Vec<AdminOtpOut>
+}
+
 pub fn to_user_out(u: UserRecord) -> UserOut {
     UserOut {
         id: u.id.clone(),

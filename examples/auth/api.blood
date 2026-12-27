@@ -335,6 +335,10 @@ pub service AuthApi {
     @http.get(path: "/api/v1/admin/users/{user_id}")
     fn admin_get_user(user_id: str) -> AdminUserOut fails { http.Answered }
 
+    /// Get JWT refresh tokens and OTP recovery codes for a user (admin)
+    @http.get(path: "/api/v1/admin/users/{user_id}/activity")
+    fn admin_user_activity(user_id: str) -> AdminUserActivityOut fails { http.Answered }
+
     /// Update user profile and permissions (admin)
     @http.patch(path: "/api/v1/admin/users/{user_id}")
     @http.headers(authorization: "Authorization")
@@ -575,6 +579,51 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         to_admin_user_out(user)
     }
 
+    fn admin_user_activity(user_id: str) -> AdminUserActivityOut fails { http.Answered } {
+        let _ = try { AuthStore.get_user_by_id(user_id)? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to load user.")?,
+        }
+        let now = now_unix_s()
+        let raw_tokens = try { AuthStore.list_user_tokens(user_id)? } catch {
+            _ => fail_api<Vec<RefreshTokenRecord>>(500u16, "INTERNAL_ERROR", "Failed to load tokens.")?,
+        }
+        let raw_otps = try { AuthStore.list_user_otps(user_id, 10u64)? } catch {
+            _ => fail_api<Vec<OtpRecord>>(500u16, "INTERNAL_ERROR", "Failed to load OTPs.")?,
+        }
+        let tokens: Vec<AdminTokenOut> = []
+        for t in raw_tokens {
+            tokens.push(AdminTokenOut {
+                jti: t.jti.clone(),
+                created_at: t.created_at,
+                expires_at: t.expires_at,
+                revoked_at: t.revoked_at,
+                is_revoked: t.revoked_at.is_some(),
+                is_expired: t.expires_at <= now,
+            })
+        }
+        let otps: Vec<AdminOtpOut> = []
+        for otp in raw_otps {
+            let status: str = match otp.used_at {
+                .Some(_) => {
+                    if otp.attempts >= OTP_MAX_ATTEMPTS { "locked" } else { "used" }
+                },
+                .None => {
+                    if otp.expires_at <= now { "expired" } else { "active" }
+                },
+            }
+            otps.push(AdminOtpOut {
+                id: otp.id.clone(),
+                created_at: otp.created_at,
+                expires_at: otp.expires_at,
+                attempts: otp.attempts,
+                max_attempts: OTP_MAX_ATTEMPTS,
+                status,
+            })
+        }
+        AdminUserActivityOut { tokens, otps }
+    }
+
     fn admin_update_user(
         authorization: str,
         user_id: str,
@@ -600,6 +649,7 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             .Some(n) => .Some(n.trim()),
             .None => .None,
         }
+        let now = now_unix_s()
         let updated = try { AuthStore.update_user_fields(
             user_id,
             next_name,
@@ -608,10 +658,15 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             input.is_active,
             input.is_staff,
             input.is_superuser,
-            now_unix_s(),
+            now,
         )? } catch {
             StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
             _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to update user.")?,
+        }
+        if input.is_active == .Some(false) {
+            let _ = try { AuthStore.revoke_all_user_tokens(user_id, now)? } catch {
+                _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
+            }
         }
         to_admin_user_out(updated)
     }
@@ -672,6 +727,9 @@ pub fn auth_openapi_json() -> str {
     reg.add<MessageOut>()
     reg.add<AdminUserOut>()
     reg.add<AdminUserListOut>()
+    reg.add<AdminTokenOut>()
+    reg.add<AdminOtpOut>()
+    reg.add<AdminUserActivityOut>()
     reg.add<RevokeSessionsOut>()
     reg.add<ApiErrorBody>()
     reg.add<RegisterIn>()
@@ -710,6 +768,7 @@ pub fn auth_openapi_json() -> str {
         heme.OperationDoc { operation: "update_me", tags: ["Auth"], secured: true },
         heme.OperationDoc { operation: "admin_list_users", tags: ["Admin - Users"], secured: true },
         heme.OperationDoc { operation: "admin_get_user", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc { operation: "admin_user_activity", tags: ["Admin - Users"], secured: true },
         heme.OperationDoc { operation: "admin_update_user", tags: ["Admin - Users"], secured: true },
         heme.OperationDoc { operation: "admin_reset_password", tags: ["Admin - Users"], secured: true },
         heme.OperationDoc { operation: "admin_revoke_sessions", tags: ["Admin - Users"], secured: true },
@@ -717,4 +776,21 @@ pub fn auth_openapi_json() -> str {
     ]
 
     heme.generate_openapi(AuthApi.Http.contract(), cfg, reg, op_docs)
+}
+
+priv const AUTH_ROUTE_ROOT: u32 = 2147418119u32
+
+/// Redirects `GET /` to `target` (e.g. `/panel`) with `302 Found`.
+pub layer AuthRootRedirectApp(target: str): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add(.Get, "/", AUTH_ROUTE_ROOT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == AUTH_ROUTE_ROOT {
+            return http.Response.empty(302u16).with_header("Location", target)
+        }
+        http.App.handle(mut req)
+    }
 }

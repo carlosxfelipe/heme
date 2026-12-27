@@ -1,0 +1,1117 @@
+(function () {
+  "use strict";
+
+  var PAGE_SIZE = 20;
+  var ACCESS_KEY = "heme_panel_access";
+  var REFRESH_KEY = "heme_panel_refresh";
+
+  var navEl = document.getElementById("panel-nav");
+  var breadcrumbsEl = document.getElementById("panel-breadcrumbs");
+  var messagesEl = document.getElementById("panel-messages");
+  var contentEl = document.getElementById("panel-content");
+  var themeBtn = document.getElementById("panel-theme-toggle");
+
+  var state = {
+    currentUser: null,
+    forbiddenUser: null,
+    flashes: [],
+  };
+
+  function esc(val) {
+    return String(val == null ? "" : val)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function addFlash(level, text) {
+    state.flashes.push({ level: level, text: text });
+  }
+
+  function renderFlashes() {
+    if (!state.flashes.length) {
+      messagesEl.hidden = true;
+      messagesEl.innerHTML = "";
+      return;
+    }
+    var html = state.flashes
+      .map(function (m) {
+        return '<li class="message ' + esc(m.level) + '">' + esc(m.text) + "</li>";
+      })
+      .join("");
+    state.flashes = [];
+    messagesEl.innerHTML = html;
+    messagesEl.hidden = false;
+  }
+
+  function setTitle(part) {
+    document.title = part ? part + " — Painel Administrativo" : "Painel Administrativo";
+  }
+
+  function setBreadcrumbs(html) {
+    breadcrumbsEl.innerHTML = html || "";
+  }
+
+  function getTokens() {
+    return {
+      access: localStorage.getItem(ACCESS_KEY) || "",
+      refresh: localStorage.getItem(REFRESH_KEY) || "",
+    };
+  }
+
+  function saveTokens(access, refresh) {
+    if (access) localStorage.setItem(ACCESS_KEY, access);
+    if (refresh) localStorage.setItem(REFRESH_KEY, refresh);
+  }
+
+  function clearTokens() {
+    localStorage.removeItem(ACCESS_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+    state.currentUser = null;
+    state.forbiddenUser = null;
+  }
+
+  function initThemeToggle() {
+    var labels = { auto: "Sistema", light: "Claro", dark: "Escuro" };
+
+    function setTheme(mode) {
+      if (mode !== "light" && mode !== "dark" && mode !== "auto") {
+        mode = "auto";
+      }
+      document.documentElement.dataset.theme = mode;
+      localStorage.setItem("theme", mode);
+      if (themeBtn) {
+        var text = "Alternar tema (atual: " + labels[mode] + ")";
+        themeBtn.setAttribute("title", text);
+        themeBtn.setAttribute("aria-label", text);
+      }
+    }
+
+    function cycleTheme() {
+      var currentTheme = localStorage.getItem("theme") || "auto";
+      var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      if (prefersDark) {
+        if (currentTheme === "auto") setTheme("light");
+        else if (currentTheme === "light") setTheme("dark");
+        else setTheme("auto");
+      } else {
+        if (currentTheme === "auto") setTheme("dark");
+        else if (currentTheme === "dark") setTheme("light");
+        else setTheme("auto");
+      }
+    }
+
+    setTheme(localStorage.getItem("theme") || "auto");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", cycleTheme);
+    }
+  }
+
+  function renderHeaderNav() {
+    if (!state.currentUser) {
+      navEl.hidden = true;
+      navEl.innerHTML = "";
+      return;
+    }
+    navEl.hidden = false;
+    navEl.innerHTML =
+      '<span class="panel-user-label">Conectado como <strong>' +
+      esc(state.currentUser.email) +
+      "</strong></span>" +
+      '<a href="#/users/">Usuários</a>' +
+      '<a href="/api/v1/docs">Docs API</a>' +
+      '<button type="button" id="panel-logout-btn">Sair</button>';
+
+    var logoutBtn = document.getElementById("panel-logout-btn");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", function () {
+        doLogout();
+      });
+    }
+  }
+
+  async function rawFetch(path, options) {
+    var opts = Object.assign({ headers: {} }, options || {});
+    var resp = await fetch(path, opts);
+    var text = await resp.text();
+    var data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch (_) {
+      data = null;
+    }
+    return { status: resp.status, ok: resp.ok, data: data, text: text };
+  }
+
+  async function refreshTokens() {
+    var tokens = getTokens();
+    if (!tokens.refresh) return false;
+    var res = await rawFetch("/api/v1/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh: tokens.refresh }),
+    });
+    if (!res.ok || !res.data || !res.data.access) {
+      clearTokens();
+      return false;
+    }
+    saveTokens(res.data.access, res.data.refresh || tokens.refresh);
+    return true;
+  }
+
+  async function apiFetch(path, options, allowRetry) {
+    if (allowRetry === undefined) allowRetry = true;
+    var tokens = getTokens();
+    var headers = Object.assign({}, (options && options.headers) || {});
+    if (tokens.access) {
+      headers["Authorization"] = "Bearer " + tokens.access;
+    }
+    var opts = Object.assign({}, options || {}, { headers: headers });
+    var res = await rawFetch(path, opts);
+    if (res.status === 401 && allowRetry && tokens.refresh) {
+      var refreshed = await refreshTokens();
+      if (refreshed) {
+        return apiFetch(path, options, false);
+      }
+    }
+    return res;
+  }
+
+  async function doLogout() {
+    var tokens = getTokens();
+    if (tokens.refresh) {
+      try {
+        await rawFetch("/api/v1/auth/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh: tokens.refresh }),
+        });
+      } catch (_) {}
+    }
+    clearTokens();
+    renderHeaderNav();
+    navigate("#/login/");
+  }
+
+  async function ensureAdminSession() {
+    var tokens = getTokens();
+    if (!tokens.access) {
+      state.currentUser = null;
+      state.forbiddenUser = null;
+      return "unauthenticated";
+    }
+    var meRes = await apiFetch("/api/v1/auth/me");
+    if (meRes.status === 401 || !meRes.ok || !meRes.data) {
+      clearTokens();
+      return "unauthenticated";
+    }
+    var adminRes = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(meRes.data.id));
+    if (adminRes.status === 403) {
+      state.currentUser = null;
+      state.forbiddenUser = meRes.data;
+      return "forbidden";
+    }
+    if (adminRes.status === 401) {
+      clearTokens();
+      return "unauthenticated";
+    }
+    if (!adminRes.ok || !adminRes.data) {
+      state.currentUser = null;
+      return "unauthenticated";
+    }
+    state.forbiddenUser = null;
+    state.currentUser = adminRes.data;
+    return "ok";
+  }
+
+  function formatDateTime(unixSec) {
+    if (unixSec == null) return "";
+    var d = new Date(Number(unixSec) * 1000);
+    if (isNaN(d.getTime())) return "";
+    var pad = function (n) {
+      return n < 10 ? "0" + n : String(n);
+    };
+    return (
+      pad(d.getDate()) +
+      "/" +
+      pad(d.getMonth() + 1) +
+      "/" +
+      d.getFullYear() +
+      " " +
+      pad(d.getHours()) +
+      ":" +
+      pad(d.getMinutes())
+    );
+  }
+
+  function calculateAge(birthDateStr) {
+    if (!birthDateStr) return null;
+    var parts = String(birthDateStr).split("-");
+    if (parts.length !== 3) return null;
+    var y = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10);
+    var day = parseInt(parts[2], 10);
+    if (isNaN(y) || isNaN(m) || isNaN(day)) return null;
+    var now = new Date();
+    var age = now.getFullYear() - y;
+    var curMonth = now.getMonth() + 1;
+    if (curMonth < m || (curMonth === m && now.getDate() < day)) {
+      age -= 1;
+    }
+    return age < 0 ? 0 : age;
+  }
+
+  function extractErrorDetail(res, fallback) {
+    if (!res || !res.data) return fallback;
+    if (res.data.detail) return String(res.data.detail);
+    if (Array.isArray(res.data.errors) && res.data.errors.length) {
+      var msgs = res.data.errors[0].messages;
+      if (Array.isArray(msgs) && msgs.length) return String(msgs[0]);
+    }
+    if (res.data.message) return String(res.data.message);
+    return fallback;
+  }
+
+  function extractFieldErrors(res) {
+    var map = {};
+    if (res && res.data && Array.isArray(res.data.errors)) {
+      res.data.errors.forEach(function (fe) {
+        if (fe && fe.field && Array.isArray(fe.messages) && fe.messages.length) {
+          map[fe.field] = String(fe.messages[0]);
+        }
+      });
+    }
+    return map;
+  }
+
+  function parseHash() {
+    var raw = window.location.hash || "#/users/";
+    if (raw.charAt(0) === "#") raw = raw.slice(1);
+    if (!raw) raw = "/users/";
+    var qIdx = raw.indexOf("?");
+    var path = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    var queryStr = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
+    if (path.charAt(0) !== "/") path = "/" + path;
+    return { path: path, params: new URLSearchParams(queryStr) };
+  }
+
+  function navigate(hashUrl) {
+    if (window.location.hash === hashUrl) {
+      route();
+    } else {
+      window.location.hash = hashUrl;
+    }
+  }
+
+  function renderLogin(nextTarget, prefillEmail, formError) {
+    state.currentUser = null;
+    renderHeaderNav();
+    setTitle("Entrar");
+    setBreadcrumbs("");
+    renderFlashes();
+
+    contentEl.innerHTML =
+      '<div style="max-width: 400px; margin: 48px auto;">' +
+      '  <div class="card">' +
+      '    <div class="card-header">Acesso Administrativo</div>' +
+      '    <div class="card-body">' +
+      (formError
+        ? '      <ul class="errorlist" style="margin-bottom: 12px;"><li>' + esc(formError) + "</li></ul>"
+        : "") +
+      '      <form id="panel-login-form" novalidate>' +
+      '        <div class="field">' +
+      '          <label for="id_email">E-mail</label>' +
+      '          <input id="id_email" type="email" name="email" value="' + esc(prefillEmail || "") + '" placeholder="admin@example.com" autocomplete="email" required />' +
+      "        </div>" +
+      '        <div class="field">' +
+      '          <label for="id_password">Senha</label>' +
+      '          <input id="id_password" type="password" name="password" autocomplete="current-password" required />' +
+      "        </div>" +
+      '        <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 6px;">Entrar</button>' +
+      "      </form>" +
+      "    </div>" +
+      "  </div>" +
+      "</div>";
+
+    var form = document.getElementById("panel-login-form");
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var email = (document.getElementById("id_email").value || "").trim();
+      var password = document.getElementById("id_password").value || "";
+      if (!email || !password) {
+        renderLogin(nextTarget, email, "E-mail ou senha inválidos.");
+        return;
+      }
+      var res = await rawFetch("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email, password: password }),
+      });
+      if (!res.ok || !res.data || !res.data.access) {
+        renderLogin(nextTarget, email, "E-mail ou senha inválidos.");
+        return;
+      }
+      saveTokens(res.data.access, res.data.refresh || "");
+      var dest = nextTarget && nextTarget.startsWith("#/") && !nextTarget.startsWith("#/login")
+        ? nextTarget
+        : "#/users/";
+      navigate(dest);
+    });
+  }
+
+  function renderForbidden(user) {
+    state.currentUser = null;
+    renderHeaderNav();
+    setTitle("Acesso negado");
+    setBreadcrumbs("");
+    renderFlashes();
+
+    contentEl.innerHTML =
+      '<div style="max-width: 520px; margin: 48px auto;">' +
+      '  <div class="card">' +
+      '    <div class="card-header">Acesso restrito</div>' +
+      '    <div class="card-body">' +
+      '      <p style="margin-top: 0;">' +
+      "        Sua conta (<strong>" + esc(user ? user.email : "") + "</strong>) não possui permissão de equipe ou superusuário para acessar este painel." +
+      "      </p>" +
+      '      <div class="actions-row">' +
+      '        <button type="button" id="forbidden-logout-btn" class="btn btn-primary">Sair e entrar com outra conta</button>' +
+      '        <a href="/api/v1/docs" class="btn btn-secondary">Ir para Docs API</a>' +
+      "      </div>" +
+      "    </div>" +
+      "  </div>" +
+      "</div>";
+
+    document.getElementById("forbidden-logout-btn").addEventListener("click", function () {
+      doLogout();
+    });
+  }
+
+  function buildListHash(q, isActive, isStaff, isSuperuser, page) {
+    var p = new URLSearchParams();
+    p.set("q", q || "");
+    p.set("is_active", isActive || "");
+    p.set("is_staff", isStaff || "");
+    p.set("is_superuser", isSuperuser || "");
+    p.set("page", String(page || 1));
+    return "#/users/?" + p.toString();
+  }
+
+  async function renderUserList(params) {
+    renderHeaderNav();
+    setTitle("Usuários");
+    setBreadcrumbs(
+      '<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › Usuários</div>'
+    );
+    renderFlashes();
+
+    var q = (params.get("q") || "").trim();
+    var isActive = params.get("is_active") || "";
+    var isStaff = params.get("is_staff") || "";
+    var isSuperuser = params.get("is_superuser") || "";
+    var page = parseInt(params.get("page") || "1", 10);
+    if (isNaN(page) || page < 1) page = 1;
+
+    var buildQuery = function (pg) {
+      var qp = new URLSearchParams();
+      if (q) qp.set("q", q);
+      if (isActive === "true" || isActive === "false") qp.set("is_active", isActive);
+      if (isStaff === "true" || isStaff === "false") qp.set("is_staff", isStaff);
+      if (isSuperuser === "true" || isSuperuser === "false") qp.set("is_superuser", isSuperuser);
+      qp.set("limit", String(PAGE_SIZE));
+      qp.set("offset", String((pg - 1) * PAGE_SIZE));
+      return qp.toString();
+    };
+
+    var res = await apiFetch("/api/v1/admin/users?" + buildQuery(page));
+    if (res.status === 401) {
+      navigate("#/login/");
+      return;
+    }
+    if (res.status === 403) {
+      renderForbidden(state.currentUser);
+      return;
+    }
+    if (!res.ok || !res.data) {
+      contentEl.innerHTML = '<div class="card"><div class="card-body">Erro ao listar usuários.</div></div>';
+      return;
+    }
+
+    var total = Number(res.data.total || 0);
+    var totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    var items = res.data.items || [];
+    if (page > totalPages) {
+      page = totalPages;
+      res = await apiFetch("/api/v1/admin/users?" + buildQuery(page));
+      if (res.ok && res.data) {
+        total = Number(res.data.total || 0);
+        items = res.data.items || [];
+      }
+    }
+
+    var rowsHtml = "";
+    if (items.length) {
+      rowsHtml = items
+        .map(function (u) {
+          var age = calculateAge(u.birth_date);
+          var lastLogin = formatDateTime(u.last_login);
+          var activeSessions = Number(u.active_sessions || 0);
+          return (
+            "<tr>" +
+            '<td><a href="#/users/' + esc(u.id) + '/"><strong>' + esc(u.email) + "</strong></a></td>" +
+            "<td>" + esc(u.name) + "</td>" +
+            "<td>" +
+            (age !== null ? esc(age) + " anos" : '<span style="color: var(--dj-muted);">—</span>') +
+            "</td>" +
+            "<td>" +
+            (activeSessions > 0
+              ? '<span class="badge badge-info">' + esc(activeSessions) + " ativa(s)</span>"
+              : '<span class="badge badge-muted">0</span>') +
+            "</td>" +
+            "<td>" +
+            (u.is_active
+              ? '<span class="badge badge-success">Ativo</span>'
+              : '<span class="badge badge-danger">Inativo</span>') +
+            "</td>" +
+            "<td>" +
+            (u.is_superuser
+              ? '<span class="badge badge-warning">Superusuário</span>'
+              : u.is_staff
+              ? '<span class="badge badge-info">Equipe</span>'
+              : '<span class="badge badge-muted">Usuário</span>') +
+            "</td>" +
+            "<td>" +
+            (lastLogin ? esc(lastLogin) : '<span style="color: var(--dj-muted);">Nunca</span>') +
+            "</td>" +
+            '<td><a href="#/users/' + esc(u.id) + '/" class="btn btn-secondary btn-sm">Gerenciar</a></td>' +
+            "</tr>"
+          );
+        })
+        .join("");
+    } else {
+      rowsHtml =
+        '<tr><td colspan="8" style="text-align: center; padding: 28px; color: var(--dj-muted);">' +
+        "Nenhum usuário encontrado com os filtros atuais." +
+        "</td></tr>";
+    }
+
+    var paginationHtml = "";
+    if (totalPages > 1) {
+      paginationHtml =
+        '<div class="pagination">' +
+        "<span>Página " + esc(page) + " de " + esc(totalPages) + "</span>" +
+        '<div class="pagination-links">' +
+        (page > 1
+          ? '<a class="btn btn-secondary btn-sm" href="' +
+            esc(buildListHash(q, isActive, isStaff, isSuperuser, page - 1)) +
+            '">Anterior</a>'
+          : "") +
+        (page < totalPages
+          ? '<a class="btn btn-secondary btn-sm" href="' +
+            esc(buildListHash(q, isActive, isStaff, isSuperuser, page + 1)) +
+            '">Próxima</a>'
+          : "") +
+        "</div>" +
+        "</div>";
+    }
+
+    contentEl.innerHTML =
+      '<div class="page-header">' +
+      "  <div>" +
+      '    <h1 class="page-title">Usuários</h1>' +
+      '    <p class="page-subtitle">' + esc(total) + " usuário(s) encontrado(s)</p>" +
+      "  </div>" +
+      '  <a href="#/users/new/" class="btn btn-primary">+ Novo usuário</a>' +
+      "</div>" +
+      '<div class="card">' +
+      '  <div class="card-header">Busca e filtros</div>' +
+      '  <div class="card-body">' +
+      '    <form id="panel-filter-form" class="filter-form">' +
+      '      <div class="field" style="margin-bottom: 0;">' +
+      '        <label for="id_q">Buscar (e-mail ou nome)</label>' +
+      '        <input id="id_q" type="text" name="q" value="' + esc(q) + '" placeholder="Ex.: maria@..." />' +
+      "      </div>" +
+      '      <div class="field" style="margin-bottom: 0;">' +
+      '        <label for="id_is_active">Status da conta</label>' +
+      '        <select id="id_is_active" name="is_active">' +
+      '          <option value="">Todos</option>' +
+      '          <option value="true"' + (isActive === "true" ? " selected" : "") + ">Ativos</option>" +
+      '          <option value="false"' + (isActive === "false" ? " selected" : "") + ">Inativos</option>" +
+      "        </select>" +
+      "      </div>" +
+      '      <div class="field" style="margin-bottom: 0;">' +
+      '        <label for="id_is_staff">Equipe (staff)</label>' +
+      '        <select id="id_is_staff" name="is_staff">' +
+      '          <option value="">Todos</option>' +
+      '          <option value="true"' + (isStaff === "true" ? " selected" : "") + ">Sim</option>" +
+      '          <option value="false"' + (isStaff === "false" ? " selected" : "") + ">Não</option>" +
+      "        </select>" +
+      "      </div>" +
+      '      <div class="field" style="margin-bottom: 0;">' +
+      '        <label for="id_is_superuser">Superusuário</label>' +
+      '        <select id="id_is_superuser" name="is_superuser">' +
+      '          <option value="">Todos</option>' +
+      '          <option value="true"' + (isSuperuser === "true" ? " selected" : "") + ">Sim</option>" +
+      '          <option value="false"' + (isSuperuser === "false" ? " selected" : "") + ">Não</option>" +
+      "        </select>" +
+      "      </div>" +
+      '      <div class="actions-row">' +
+      '        <button type="submit" class="btn btn-primary">Filtrar</button>' +
+      '        <a href="#/users/" class="btn btn-secondary">Limpar</a>' +
+      "      </div>" +
+      "    </form>" +
+      "  </div>" +
+      "</div>" +
+      '<div class="card">' +
+      '  <div class="table-wrap">' +
+      "    <table>" +
+      "      <thead>" +
+      "        <tr>" +
+      "          <th>E-mail</th><th>Nome</th><th>Idade</th><th>Sessões JWT</th>" +
+      "          <th>Status</th><th>Permissões</th><th>Último login</th><th>Ações</th>" +
+      "        </tr>" +
+      "      </thead>" +
+      "      <tbody>" + rowsHtml + "</tbody>" +
+      "    </table>" +
+      "  </div>" +
+      paginationHtml +
+      "</div>";
+
+    document.getElementById("panel-filter-form").addEventListener("submit", function (e) {
+      e.preventDefault();
+      var nextQ = document.getElementById("id_q").value || "";
+      var nextActive = document.getElementById("id_is_active").value || "";
+      var nextStaff = document.getElementById("id_is_staff").value || "";
+      var nextSuper = document.getElementById("id_is_superuser").value || "";
+      navigate(buildListHash(nextQ, nextActive, nextStaff, nextSuper, 1));
+    });
+  }
+
+  function renderUserCreate(values, errors, formError) {
+    values = values || {};
+    errors = errors || {};
+    renderHeaderNav();
+    setTitle("Novo usuário");
+    setBreadcrumbs(
+      '<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › <a href="#/users/">Usuários</a> › Novo usuário</div>'
+    );
+    renderFlashes();
+
+    var errHtml = function (key) {
+      return errors[key] ? '<ul class="errorlist"><li>' + esc(errors[key]) + "</li></ul>" : "";
+    };
+
+    contentEl.innerHTML =
+      '<div class="page-header">' +
+      "  <div>" +
+      '    <h1 class="page-title">Novo usuário</h1>' +
+      '    <p class="page-subtitle">Cadastre uma nova conta diretamente pelo painel</p>' +
+      "  </div>" +
+      '  <a href="#/users/" class="btn btn-secondary">Voltar</a>' +
+      "</div>" +
+      '<div class="card">' +
+      '  <div class="card-header">Dados da conta</div>' +
+      '  <div class="card-body">' +
+      (formError
+        ? '    <ul class="errorlist" style="margin-bottom: 12px;"><li>' + esc(formError) + "</li></ul>"
+        : "") +
+      '    <form id="panel-create-form" novalidate>' +
+      '      <div class="form-grid">' +
+      '        <div class="field">' +
+      '          <label for="id_email">E-mail</label>' +
+      '          <input id="id_email" type="email" name="email" value="' + esc(values.email || "") + '" required />' +
+      errHtml("email") +
+      "        </div>" +
+      '        <div class="field">' +
+      '          <label for="id_name">Nome</label>' +
+      '          <input id="id_name" type="text" name="name" value="' + esc(values.name || "") + '" required />' +
+      errHtml("name") +
+      "        </div>" +
+      '        <div class="field">' +
+      '          <label for="id_birth_date">Data de nascimento</label>' +
+      '          <input id="id_birth_date" type="date" name="birth_date" value="' + esc(values.birth_date || "") + '" />' +
+      errHtml("birth_date") +
+      "        </div>" +
+      '        <div class="field">' +
+      '          <label for="id_password1">Senha</label>' +
+      '          <input id="id_password1" type="password" name="password1" autocomplete="new-password" required />' +
+      errHtml("password1") +
+      '          <span class="helptext">Mínimo 6 caracteres; não pode ser inteiramente numérica ou comum.</span>' +
+      "        </div>" +
+      '        <div class="field">' +
+      '          <label for="id_password2">Confirmar senha</label>' +
+      '          <input id="id_password2" type="password" name="password2" autocomplete="new-password" required />' +
+      errHtml("password2") +
+      "        </div>" +
+      "      </div>" +
+      '      <div class="actions-row" style="margin-top: 8px;">' +
+      '        <button type="submit" class="btn btn-primary">Criar usuário</button>' +
+      '        <a href="#/users/" class="btn btn-secondary">Cancelar</a>' +
+      "      </div>" +
+      "    </form>" +
+      "  </div>" +
+      "</div>";
+
+    document.getElementById("panel-create-form").addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var email = (document.getElementById("id_email").value || "").trim();
+      var name = (document.getElementById("id_name").value || "").trim();
+      var birthDate = (document.getElementById("id_birth_date").value || "").trim();
+      var pass1 = document.getElementById("id_password1").value || "";
+      var pass2 = document.getElementById("id_password2").value || "";
+      var nextVals = { email: email, name: name, birth_date: birthDate };
+      var errs = {};
+
+      if (!email || email.indexOf("@") < 1) {
+        errs.email = "Informe um endereço de e-mail válido.";
+      }
+      if (!name || name.length < 2) {
+        errs.name = "Informe um nome com pelo menos 2 caracteres.";
+      }
+      if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+        errs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+      }
+      if (!pass1 || pass1.length < 6) {
+        errs.password1 = "Mínimo 6 caracteres; não pode ser inteiramente numérica ou comum.";
+      }
+      if (pass1 !== pass2) {
+        errs.password2 = "As duas senhas não conferem.";
+      }
+      if (Object.keys(errs).length) {
+        renderUserCreate(nextVals, errs, "");
+        return;
+      }
+
+      var payload = { email: email, name: name, password: pass1 };
+      if (birthDate) payload.birth_date = birthDate;
+
+      var res = await rawFetch("/api/v1/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        var apiErrs = extractFieldErrors(res);
+        var msg = extractErrorDetail(res, "Erro ao criar usuário.");
+        if (res.status === 409) {
+          apiErrs.email = "Já existe um usuário com este e-mail.";
+          msg = "";
+        } else if (res.data && res.data.code === "WEAK_PASSWORD") {
+          apiErrs.password1 = msg;
+          msg = "";
+        } else if (res.data && res.data.code === "VALIDATION_ERROR" && msg.indexOf("birth_date") >= 0) {
+          apiErrs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+          msg = "";
+        } else if (apiErrs.password) {
+          apiErrs.password1 = apiErrs.password;
+          delete apiErrs.password;
+        }
+        renderUserCreate(nextVals, apiErrs, Object.keys(apiErrs).length ? "" : msg);
+        return;
+      }
+      var created = res.data && res.data.user;
+      addFlash("success", "Usuário " + (created ? created.email : email) + " criado com sucesso.");
+      if (created && created.id) {
+        navigate("#/users/" + encodeURIComponent(created.id) + "/");
+      } else {
+        navigate("#/users/");
+      }
+    });
+  }
+
+  async function renderUserDetail(userId, formOverrides, errs) {
+    renderHeaderNav();
+    var userRes = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId));
+    if (userRes.status === 401) {
+      navigate("#/login/");
+      return;
+    }
+    if (userRes.status === 403) {
+      renderForbidden(state.currentUser);
+      return;
+    }
+    if (userRes.status === 404 || !userRes.ok || !userRes.data) {
+      setTitle("Usuário não encontrado");
+      setBreadcrumbs('<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › <a href="#/users/">Usuários</a></div>');
+      renderFlashes();
+      contentEl.innerHTML = '<div class="card"><div class="card-body">Usuário não encontrado.</div></div>';
+      return;
+    }
+
+    var target = userRes.data;
+    var actRes = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId) + "/activity");
+    var tokens = actRes.ok && actRes.data && Array.isArray(actRes.data.tokens) ? actRes.data.tokens : [];
+    var otps = actRes.ok && actRes.data && Array.isArray(actRes.data.otps) ? actRes.data.otps : [];
+
+    var formName = formOverrides ? formOverrides.name : target.name;
+    var formBirth = formOverrides ? formOverrides.birth_date : target.birth_date || "";
+    var formActive = formOverrides ? formOverrides.is_active : Boolean(target.is_active);
+    var formStaff = formOverrides ? formOverrides.is_staff : Boolean(target.is_staff);
+    var formSuper = formOverrides ? formOverrides.is_superuser : Boolean(target.is_superuser);
+    errs = errs || {};
+
+    var age = calculateAge(target.birth_date);
+    var lastLogin = formatDateTime(target.last_login);
+    var isSelf = state.currentUser && state.currentUser.id === target.id;
+
+    setTitle(target.email);
+    setBreadcrumbs(
+      '<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › <a href="#/users/">Usuários</a> › ' +
+        esc(target.email) +
+        "</div>"
+    );
+    renderFlashes();
+
+    var tokenRowsHtml = tokens.length
+      ? tokens
+          .map(function (t) {
+            var badge = t.is_revoked
+              ? '<span class="badge badge-danger">Revogado</span>'
+              : t.is_expired
+              ? '<span class="badge badge-muted">Expirado</span>'
+              : '<span class="badge badge-success">Ativo</span>';
+            return (
+              "<tr>" +
+              "<td><code>" + esc(t.jti) + "</code></td>" +
+              "<td>" + esc(formatDateTime(t.created_at)) + "</td>" +
+              "<td>" + esc(formatDateTime(t.expires_at)) + "</td>" +
+              "<td>" + badge + "</td>" +
+              "</tr>"
+            );
+          })
+          .join("")
+      : '<tr><td colspan="4" style="text-align: center; color: var(--dj-muted); padding: 20px;">Nenhuma sessão JWT registrada para este usuário.</td></tr>';
+
+    var otpRowsHtml = otps.length
+      ? otps
+          .map(function (otp) {
+            var badge =
+              otp.status === "active"
+                ? '<span class="badge badge-success">Ativo</span>'
+                : otp.status === "used"
+                ? '<span class="badge badge-muted">Usado</span>'
+                : otp.status === "locked"
+                ? '<span class="badge badge-danger">Bloqueado</span>'
+                : '<span class="badge badge-muted">Expirado</span>';
+            return (
+              "<tr>" +
+              "<td>" + esc(formatDateTime(otp.created_at)) + "</td>" +
+              "<td>" + esc(formatDateTime(otp.expires_at)) + "</td>" +
+              "<td>" + esc(otp.attempts) + " / " + esc(otp.max_attempts) + "</td>" +
+              "<td>" + badge + "</td>" +
+              "</tr>"
+            );
+          })
+          .join("")
+      : '<tr><td colspan="4" style="text-align: center; color: var(--dj-muted); padding: 20px;">Nenhum código OTP gerado para este usuário.</td></tr>';
+
+    var errHtml = function (key) {
+      return errs[key] ? '<ul class="errorlist"><li>' + esc(errs[key]) + "</li></ul>" : "";
+    };
+
+    var dangerBody = isSelf
+      ? '<p style="margin: 0; color: var(--dj-muted); font-size: 13px;">Você não pode excluir ou remover os privilégios da sua própria conta conectada.</p>'
+      : '<p style="margin-top: 0; color: var(--dj-muted); font-size: 13px;">A exclusão remove permanentemente a conta deste usuário do banco de dados.</p>' +
+        '<button type="button" id="detail-delete-btn" class="btn btn-danger" style="width: 100%;">Excluir usuário</button>';
+
+    contentEl.innerHTML =
+      '<div class="page-header">' +
+      "  <div>" +
+      '    <h1 class="page-title">' + esc(target.name) + "</h1>" +
+      '    <p class="page-subtitle">' + esc(target.email) + " · ID: " + esc(target.id) + "</p>" +
+      "  </div>" +
+      '  <a href="#/users/" class="btn btn-secondary">Voltar para lista</a>' +
+      "</div>" +
+      '<div class="stats-row">' +
+      '  <div class="stat-box"><div class="stat-label">Idade</div><div class="stat-value">' +
+      (age !== null ? esc(age) + " anos" : "—") +
+      "</div></div>" +
+      '  <div class="stat-box"><div class="stat-label">Sessões ativas</div><div class="stat-value">' +
+      esc(target.active_sessions || 0) +
+      "</div></div>" +
+      '  <div class="stat-box"><div class="stat-label">Último login</div><div class="stat-value" style="font-size: 14px; margin-top: 6px;">' +
+      (lastLogin ? esc(lastLogin) : "Nunca") +
+      "</div></div>" +
+      "</div>" +
+      '<div class="detail-layout">' +
+      "  <div>" +
+      '    <div class="card">' +
+      '      <div class="card-header">Perfil e permissões</div>' +
+      '      <div class="card-body">' +
+      '        <form id="detail-update-form" novalidate>' +
+      '          <div class="form-grid">' +
+      '            <div class="field">' +
+      '              <label for="id_name">Nome</label>' +
+      '              <input id="id_name" type="text" name="name" value="' + esc(formName) + '" required />' +
+      errHtml("name") +
+      "            </div>" +
+      '            <div class="field">' +
+      '              <label for="id_birth_date">Data de nascimento</label>' +
+      '              <input id="id_birth_date" type="date" name="birth_date" value="' + esc(formBirth) + '" />' +
+      errHtml("birth_date") +
+      "            </div>" +
+      "          </div>" +
+      '          <div class="field-checkbox">' +
+      '            <input id="id_is_active" type="checkbox" name="is_active"' + (formActive ? " checked" : "") + " />" +
+      '            <label for="id_is_active">Conta ativa</label>' +
+      "          </div>" +
+      '          <div class="field-checkbox">' +
+      '            <input id="id_is_staff" type="checkbox" name="is_staff"' + (formStaff ? " checked" : "") + " />" +
+      '            <label for="id_is_staff">Acesso de equipe (staff)</label>' +
+      "          </div>" +
+      '          <div class="field-checkbox">' +
+      '            <input id="id_is_superuser" type="checkbox" name="is_superuser"' + (formSuper ? " checked" : "") + " />" +
+      '            <label for="id_is_superuser">Superusuário</label>' +
+      "          </div>" +
+      '          <div class="actions-row" style="margin-top: 12px;">' +
+      '            <button type="submit" class="btn btn-primary">Salvar alterações</button>' +
+      '            <button type="button" id="detail-discard-btn" class="btn btn-secondary">Descartar</button>' +
+      "          </div>" +
+      "        </form>" +
+      "      </div>" +
+      "    </div>" +
+      '    <div class="card">' +
+      '      <div class="card-header">' +
+      "        <span>Sessões JWT (" + esc(tokens.length) + ")</span>" +
+      '        <button type="button" id="detail-revoke-btn" class="btn btn-secondary btn-sm">Revogar todas as sessões</button>' +
+      "      </div>" +
+      '      <div class="table-wrap"><table><thead><tr><th>JTI</th><th>Criado em</th><th>Expira em</th><th>Estado</th></tr></thead><tbody>' +
+      tokenRowsHtml +
+      "</tbody></table></div>" +
+      "    </div>" +
+      '    <div class="card">' +
+      '      <div class="card-header">' +
+      "        <span>Códigos de recuperação (OTP) (" + esc(otps.length) + ")</span>" +
+      '        <button type="button" id="detail-otp-btn" class="btn btn-secondary btn-sm">Enviar código OTP</button>' +
+      "      </div>" +
+      '      <div class="table-wrap"><table><thead><tr><th>Criado em</th><th>Expira em</th><th>Tentativas</th><th>Estado</th></tr></thead><tbody>' +
+      otpRowsHtml +
+      "</tbody></table></div>" +
+      "    </div>" +
+      "  </div>" +
+      "  <div>" +
+      '    <div class="card">' +
+      '      <div class="card-header">Redefinir senha</div>' +
+      '      <div class="card-body">' +
+      '        <form id="detail-reset-form">' +
+      '          <div class="field">' +
+      '            <label for="id_new_password">Nova senha</label>' +
+      '            <input id="id_new_password" type="password" name="new_password" autocomplete="new-password" required />' +
+      "          </div>" +
+      '          <div class="field-checkbox">' +
+      '            <input id="id_revoke_sessions" type="checkbox" name="revoke_sessions" checked />' +
+      '            <label for="id_revoke_sessions">Revogar todas as sessões JWT ativas</label>' +
+      "          </div>" +
+      '          <button type="submit" class="btn btn-primary" style="width: 100%;">Redefinir senha</button>' +
+      "        </form>" +
+      "      </div>" +
+      "    </div>" +
+      '    <div class="card">' +
+      '      <div class="card-header">Zona de perigo</div>' +
+      '      <div class="card-body">' + dangerBody + "</div>" +
+      "    </div>" +
+      "  </div>" +
+      "</div>";
+
+    document.getElementById("detail-discard-btn").addEventListener("click", function () {
+      renderUserDetail(userId, null, null);
+    });
+
+    document.getElementById("detail-update-form").addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var name = (document.getElementById("id_name").value || "").trim();
+      var birthDate = (document.getElementById("id_birth_date").value || "").trim();
+      var isActive = document.getElementById("id_is_active").checked;
+      var isStaff = document.getElementById("id_is_staff").checked;
+      var isSuper = document.getElementById("id_is_superuser").checked;
+      var nextOverrides = {
+        name: name,
+        birth_date: birthDate,
+        is_active: isActive,
+        is_staff: isStaff,
+        is_superuser: isSuper,
+      };
+      var localErrs = {};
+      if (!name || name.length < 2) {
+        localErrs.name = "Informe um nome com pelo menos 2 caracteres.";
+      }
+      if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+        localErrs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+      }
+      if (Object.keys(localErrs).length) {
+        renderUserDetail(userId, nextOverrides, localErrs);
+        return;
+      }
+      if (isSelf && (!isActive || !isStaff || !isSuper)) {
+        addFlash("error", "Não é permitido remover seu próprio acesso administrativo.");
+        renderUserDetail(userId, null, null);
+        return;
+      }
+      var res = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name,
+          birth_date: birthDate ? birthDate : null,
+          is_active: isActive,
+          is_staff: isStaff,
+          is_superuser: isSuper,
+        }),
+      });
+      if (!res.ok) {
+        var apiErrs = extractFieldErrors(res);
+        var msg = extractErrorDetail(res, "Erro ao atualizar usuário.");
+        if (res.data && res.data.code === "SELF_MODIFICATION_NOT_ALLOWED") {
+          addFlash("error", "Não é permitido remover seu próprio acesso administrativo.");
+          renderUserDetail(userId, null, null);
+          return;
+        }
+        if (res.data && res.data.code === "VALIDATION_ERROR" && msg.indexOf("birth_date") >= 0) {
+          apiErrs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+        }
+        if (Object.keys(apiErrs).length) {
+          renderUserDetail(userId, nextOverrides, apiErrs);
+          return;
+        }
+        addFlash("error", msg);
+        renderUserDetail(userId, null, null);
+        return;
+      }
+      if (!isActive) {
+        addFlash("warning", "Usuário atualizado e desativado (sessões JWT revogadas).");
+      } else {
+        addFlash("success", "Dados do usuário atualizados com sucesso.");
+      }
+      renderUserDetail(userId, null, null);
+    });
+
+    document.getElementById("detail-revoke-btn").addEventListener("click", async function () {
+      var res = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId) + "/revoke-sessions", {
+        method: "POST",
+      });
+      if (!res.ok) {
+        addFlash("error", extractErrorDetail(res, "Erro ao revogar sessões."));
+      } else {
+        var count = res.data && res.data.revoked_count != null ? res.data.revoked_count : 0;
+        addFlash("success", count + " sessão(ões) JWT revogada(s).");
+      }
+      renderUserDetail(userId, null, null);
+    });
+
+    document.getElementById("detail-otp-btn").addEventListener("click", async function () {
+      if (!target.is_active) {
+        addFlash("error", "Usuário inativo não pode receber código OTP de recuperação.");
+        renderUserDetail(userId, null, null);
+        return;
+      }
+      var res = await rawFetch("/api/v1/auth/forgot-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: target.email }),
+      });
+      if (!res.ok) {
+        addFlash("error", extractErrorDetail(res, "Erro ao enviar código OTP."));
+      } else {
+        addFlash("success", "Código OTP enviado para " + target.email + ".");
+      }
+      renderUserDetail(userId, null, null);
+    });
+
+    document.getElementById("detail-reset-form").addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var newPass = document.getElementById("id_new_password").value || "";
+      var revoke = document.getElementById("id_revoke_sessions").checked;
+      if (!newPass || newPass.length < 6) {
+        addFlash("error", "Mínimo 6 caracteres; não pode ser inteiramente numérica ou comum.");
+        renderUserDetail(userId, null, null);
+        return;
+      }
+      var activeBefore = Number(target.active_sessions || 0);
+      var res = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId) + "/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_password: newPass, revoke_sessions: revoke }),
+      });
+      if (!res.ok) {
+        addFlash("error", extractErrorDetail(res, "Erro ao redefinir senha."));
+      } else if (revoke) {
+        addFlash("success", "Senha redefinida com sucesso (" + activeBefore + " sessão(ões) revogada(s)).");
+      } else {
+        addFlash("success", "Senha redefinida com sucesso.");
+      }
+      renderUserDetail(userId, null, null);
+    });
+
+    var delBtn = document.getElementById("detail-delete-btn");
+    if (delBtn) {
+      delBtn.addEventListener("click", async function () {
+        if (!window.confirm("Tem certeza que deseja excluir este usuário?")) {
+          return;
+        }
+        var res = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId), {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          addFlash("error", extractErrorDetail(res, "Erro ao excluir usuário."));
+          renderUserDetail(userId, null, null);
+          return;
+        }
+        addFlash("success", "Usuário " + target.email + " excluído com sucesso.");
+        navigate("#/users/");
+      });
+    }
+  }
+
+  async function route() {
+    var parsed = parseHash();
+    var path = parsed.path;
+
+    if (path === "/login" || path === "/login/") {
+      var sessionStatus = await ensureAdminSession();
+      if (sessionStatus === "ok") {
+        navigate("#/users/");
+        return;
+      }
+      if (sessionStatus === "forbidden") {
+        renderForbidden(state.forbiddenUser);
+        return;
+      }
+      renderLogin(parsed.params.get("next") || "", "", "");
+      return;
+    }
+
+    var authStatus = await ensureAdminSession();
+    if (authStatus === "unauthenticated") {
+      var nextHash = "#" + path + (parsed.params.toString() ? "?" + parsed.params.toString() : "");
+      renderLogin(nextHash, "", "");
+      return;
+    }
+    if (authStatus === "forbidden") {
+      renderForbidden(state.forbiddenUser);
+      return;
+    }
+
+    if (path === "/" || path === "/users" || path === "/users/") {
+      await renderUserList(parsed.params);
+      return;
+    }
+    if (path === "/users/new" || path === "/users/new/") {
+      renderUserCreate({}, {}, "");
+      return;
+    }
+
+    var m = path.match(/^\/users\/([^/]+)\/?$/);
+    if (m) {
+      await renderUserDetail(decodeURIComponent(m[1]), null, null);
+      return;
+    }
+
+    await renderUserList(parsed.params);
+  }
+
+  initThemeToggle();
+  window.addEventListener("hashchange", route);
+  route();
+})();

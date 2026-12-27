@@ -609,3 +609,83 @@ test "Seed CLI all, users idempotency, superuser flags, and set-superuser promot
         }
     }
 }
+
+test "Admin panel static assets, root redirect, and admin user activity endpoint" {
+    provide { std.sys.Host } {
+        let pw_cfg = fast_test_pw_cfg()
+        let dummy = hash_password("dummy", pw_cfg)?
+        let jwt_cfg = JwtConfig { secret: "test-panel-secret-key-0123456789abcdef" }
+        let spec = auth_openapi_json()
+        let docs_opts = heme.DocsOptions { docs_url: "/api/v1/docs", openapi_url: "/api/v1/openapi.json", redirect_root: false }
+        let inbox = new_inbox_box()
+        defer close_inbox_box(move inbox)
+        let admin_hash = hash_password("AdminPass#2026", pw_cfg)?
+        let user_hash = hash_password("MemberPass#2026", pw_cfg)?
+        let db = make_test_db()?
+        let inbox_layer = inbox.share()
+        let panel_cfg = heme.static.StaticConfig { root_dir: "/srv/panel", url_prefix: "/panel" }
+
+        provide {
+            std.sys.MemFs(),
+            AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
+            SqliteAuthStore(move db),
+            MemoryMailer(move inbox_layer),
+            heme.CurrentPrincipalMemory,
+            CurrentAuthUserMemory,
+            AuthApiLive,
+            AuthApi.Http.App,
+            JwtAuthGuard,
+            heme.ScopedAuthGuardApp,
+            heme.static.StaticFilesApp(panel_cfg),
+            heme.DocsApp(spec, docs_opts),
+            AuthRootRedirectApp("/panel"),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+        } {
+            (try std.sys.Fs.make_dir_all("/srv/panel"))?
+            (try std.sys.Fs.write("/srv/panel/index.html", std.bytes.of_str("<h1>Painel Administrativo</h1>")))?
+            (try std.sys.Fs.write("/srv/panel/panel.css", std.bytes.of_str("body{margin:0}")))?
+            (try std.sys.Fs.write("/srv/panel/panel.js", std.bytes.of_str("console.log('panel')")))?
+
+            let root = http.call(.Get, "/")
+            assert root.status == 302u16
+            assert root.header("Location") == .Some("/panel")
+
+            let idx = http.call(.Get, "/panel")
+            assert idx.status == 200u16
+            assert idx.content_type == "text/html; charset=utf-8"
+            assert body_str(idx)?.contains("Painel Administrativo")
+
+            let css = http.call(.Get, "/panel/panel.css")
+            assert css.status == 200u16
+            assert css.content_type == "text/css; charset=utf-8"
+
+            let js = http.call(.Get, "/panel/panel.js")
+            assert js.status == 200u16
+            assert js.content_type == "text/javascript; charset=utf-8"
+
+            let trav = http.call(.Get, "/panel/%2e%2e/secret")
+            assert trav.status == 400u16
+
+            let now = now_unix_s()
+            let _ = AuthStore.create_user("admin-1", "admin@example.com", admin_hash, "Admin", .None, true, true, now)?
+            let member = AuthStore.create_user("user-1", "member@example.com", user_hash, "Member", .None, false, false, now)?
+
+            let admin_login = http.call(.Post, "/api/v1/auth/login", json_headers(), "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}")
+            let admin_tok = expect_field_str(body_str(admin_login)?, "access")?
+            let member_login = http.call(.Post, "/api/v1/auth/login", json_headers(), "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}")
+            let member_tok = expect_field_str(body_str(member_login)?, "access")?
+
+            let _ = http.call(.Post, "/api/v1/auth/forgot-password", json_headers(), "{\"email\":\"member@example.com\"}")
+
+            let forbidden = http.call(.Get, "/api/v1/admin/users/${member.id}/activity", json_headers(member_tok))
+            assert forbidden.status == 403u16
+
+            let act = http.call(.Get, "/api/v1/admin/users/${member.id}/activity", json_headers(admin_tok))
+            assert act.status == 200u16
+            let act_body = body_str(act)?
+            assert act_body.contains("\"tokens\":[")
+            assert act_body.contains("\"otps\":[")
+            assert act_body.contains("\"status\":\"active\"")
+        }
+    }
+}
