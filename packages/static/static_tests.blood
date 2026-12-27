@@ -1,0 +1,150 @@
+/// Offline `std.sys.MemFs` tests and `pkg/verify` path-traversal proofs for `heme_static`.
+namespace heme.static
+
+@derive(http.Api)
+priv service FallbackApi {
+    @http.get(path: "/api/users", public: true)
+    fn users() -> str
+}
+
+priv layer FallbackLive: FallbackApi {
+    fn users() -> str { "api:/api/users" }
+}
+
+test "StaticFilesApp serves html, binary png, index.html, HEAD, ETag 304, Range 206/416, and falls through" {
+    let png_bytes: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8, 0xFFu8, 0x00u8]
+    let cfg = StaticConfig { root_dir: "/public", url_prefix: "/assets" }
+
+    provide { std.sys.MemFs(), FallbackLive, FallbackApi.Http.App, StaticFilesApp(cfg) } {
+        (try std.sys.Fs.make_dir_all("/public/sub"))?
+        (try std.sys.Fs.write("/public/index.html", std.bytes.of_str("<h1>Hello</h1>")))?
+        (try std.sys.Fs.write("/public/sub/index.html", std.bytes.of_str("<h1>Sub</h1>")))?
+        (try std.sys.Fs.write("/public/logo.png", png_bytes))?
+        (try std.sys.Fs.write("/public/hello.txt", std.bytes.of_str("0123456789")))?
+
+        // Directory index
+        let idx = http.call(.Get, "/assets")
+        assert idx.status == 200u16
+        assert idx.content_type == "text/html; charset=utf-8"
+        assert std.text.from_utf8_lossy(idx.body.as_bytes()) == "<h1>Hello</h1>"
+
+        let sub = http.call(.Get, "/assets/sub")
+        assert sub.status == 200u16
+        assert std.text.from_utf8_lossy(sub.body.as_bytes()) == "<h1>Sub</h1>"
+
+        // Exact binary round-trip
+        let png = http.call(.Get, "/assets/logo.png")
+        assert png.status == 200u16
+        assert png.content_type == "image/png"
+        assert png.body.as_bytes() == png_bytes.view_of()
+
+        // ETag + 304 Not Modified
+        let first = http.call(.Get, "/assets/hello.txt")
+        assert first.status == 200u16
+        let etag = first.header("ETag") ?? ""
+        assert !etag.is_empty()
+        let not_mod = http.call(.Get, "/assets/hello.txt", "If-None-Match: ${etag}\r\n")
+        assert not_mod.status == 304u16
+        assert not_mod.body.as_bytes().is_empty()
+        assert not_mod.header("ETag") == .Some(etag.clone())
+
+        // Range 206 + 416
+        let partial = http.call(.Get, "/assets/hello.txt", "Range: bytes=2-5\r\n")
+        assert partial.status == 206u16
+        assert partial.header("Content-Range") == .Some("bytes 2-5/10")
+        assert std.text.from_utf8_lossy(partial.body.as_bytes()) == "2345"
+
+        let suffix = http.call(.Get, "/assets/hello.txt", "Range: bytes=-3\r\n")
+        assert suffix.status == 206u16
+        assert suffix.header("Content-Range") == .Some("bytes 7-9/10")
+        assert std.text.from_utf8_lossy(suffix.body.as_bytes()) == "789"
+
+        let bad_range = http.call(.Get, "/assets/hello.txt", "Range: bytes=50-60\r\n")
+        assert bad_range.status == 416u16
+        assert bad_range.header("Content-Range") == .Some("bytes */10")
+
+        // HEAD ignores Range and returns 200 with full Content-Length and empty body bytes
+        let head_range = http.call(.Head, "/assets/hello.txt", "Range: bytes=2-5\r\n")
+        assert head_range.status == 200u16
+        assert head_range.header("Content-Length") == .Some("10")
+        assert head_range.body.as_bytes().is_empty()
+
+        // If-Range: strong ETag match returns 206; weak returns full 200
+        let ir_match = http.call(.Get, "/assets/hello.txt", "Range: bytes=0-3\r\nIf-Range: ${etag}\r\n")
+        assert ir_match.status == 206u16
+        assert std.text.from_utf8_lossy(ir_match.body.as_bytes()) == "0123"
+
+        let ir_weak = http.call(.Get, "/assets/hello.txt", "Range: bytes=0-3\r\nIf-Range: W/${etag}\r\n")
+        assert ir_weak.status == 200u16
+        assert std.text.from_utf8_lossy(ir_weak.body.as_bytes()) == "0123456789"
+
+        // Fallthrough to inner API handler
+        let api = http.call(.Get, "/api/users")
+        assert api.status == 200u16
+        assert std.text.from_utf8_lossy(api.body.as_bytes()) == "api:/api/users"
+
+        let missing = http.call(.Get, "/assets/nope.txt")
+        assert missing.status == 404u16
+    }
+}
+
+test "StaticFilesApp blocks path traversal attacks" {
+    assert resolve_safe_path("/public", "/../etc/passwd").is_none()
+    assert resolve_safe_path("/public", "/sub/../../etc/passwd").is_none()
+    assert resolve_safe_path("/public", "/%2e%2e/secret").is_none()
+    assert resolve_safe_path("/public", "/%2E%2E%2Fsecret").is_none()
+    assert resolve_safe_path("/public", "/a\\b").is_none()
+    assert resolve_safe_path("/public", "/a%00b").is_none()
+    assert resolve_safe_path("/public", "/C:/windows/win.ini").is_none()
+    assert resolve_safe_path("/public", "/sub/file.js") == .Some("/public/sub/file.js")
+
+    let cfg = StaticConfig { root_dir: "/public", url_prefix: "/assets" }
+    provide { std.sys.MemFs(), FallbackLive, FallbackApi.Http.App, StaticFilesApp(cfg) } {
+        (try std.sys.Fs.write("/secret.txt", std.bytes.of_str("top-secret")))?
+        (try std.sys.Fs.make_dir_all("/public"))?
+        let r1 = http.call(.Get, "/assets/%2e%2e/secret.txt")
+        assert r1.status == 400u16
+        let r2 = http.call(.Get, "/assets/..\\secret.txt")
+        assert r2.status == 400u16
+    }
+}
+
+test "verify property: resolve_safe_path never escapes root" {
+    verify.property(.{ seed: 4242, trials: 120 }) { mut t =>
+        let len = t.pick(24)
+        let alpha = "ab/.%2eE0\\:\x00-"
+        let buf = std.bytes.Bytes.with_capacity(len)
+        for _ in 0..len {
+            buf.push_byte(alpha.byte(t.pick(alpha.len())))
+        }
+        let raw = std.bytes.Bytes.into_str_lossy(move buf)
+        match resolve_safe_path("/srv/www", raw) {
+            .Some(resolved) => {
+                (resolved == "/srv/www" || resolved.starts_with("/srv/www/"))
+                    && !resolved.contains("..")
+                    && !resolved.contains("\\")
+            },
+            .None => true,
+        }
+    }
+}
+
+@tag("fuzz")
+test "fuzz: resolve_safe_path never traps or escapes" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len = t.pick(48)
+    let buf = std.bytes.Bytes.with_capacity(len)
+    for _ in 0..len {
+        buf.push_byte(t.pick(128).to_u8())
+    }
+    let raw = std.bytes.Bytes.into_str_lossy(move buf)
+    let safe = match resolve_safe_path("/srv/www", raw) {
+        .Some(resolved) => {
+            (resolved == "/srv/www" || resolved.starts_with("/srv/www/"))
+                && !resolved.contains("..")
+                && !resolved.contains("\\")
+        },
+        .None => true,
+    }
+    assert safe
+}

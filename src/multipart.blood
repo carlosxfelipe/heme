@@ -1,0 +1,271 @@
+/// Binary-safe `multipart/form-data` parser for Heme (`caps: []`).
+namespace heme
+
+/// A single parsed part (form field or uploaded file) from a `multipart/form-data` body.
+@derive(Eq, Show)
+pub struct MultipartPart {
+    pub name: str
+    pub filename: Option<str> = .None
+    pub content_type: str = "text/plain"
+    pub body: str = ""
+    pub bytes: Vec<u8> = []
+}
+
+/// Returns the exact raw bytes of `p` (preserving binary uploads).
+pub fn MultipartPart.raw_bytes(p: MultipartPart) -> Vec<u8> {
+    if !p.bytes.is_empty() || p.body.is_empty() {
+        p.bytes.clone()
+    } else {
+        std.bytes.of_str(p.body)
+    }
+}
+
+/// Returns the UTF-8 (lossy) text representation of `p`.
+pub fn MultipartPart.text(p: MultipartPart) -> str {
+    p.body.clone()
+}
+
+/// Parsed `multipart/form-data` request body with typed field/file accessors.
+@derive(Eq, Show)
+pub struct Multipart {
+    pub parts: Vec<MultipartPart> = []
+}
+
+priv fn fail_multipart<T>(field: str, msg: str) -> T fails { http.Answered } {
+    let err = ValidationError {
+        errors: [FieldError { field: field.clone(), messages: [msg.clone()] }],
+    }
+    fail http.Answered { answer: err.to_response() }
+}
+
+priv fn unquote_param(raw: str) -> str {
+    if raw.len() >= 2u64 && raw.starts_with("\"") && raw.ends_with("\"") {
+        raw[1u64..(raw.len() - 1u64)].clone()
+    } else {
+        raw.clone()
+    }
+}
+
+priv fn extract_multipart_boundary(content_type: str) -> Option<str> {
+    for seg in content_type.split(";") {
+        let trimmed = seg.trim()
+        let eq_pos = try { trimmed.find("=")? } catch { NotFound => continue }
+        let key = std.text.lower(trimmed[..eq_pos].trim())
+        if key == "boundary" {
+            let raw = unquote_param(trimmed[(eq_pos + 1u64)..].trim())
+            if !raw.is_empty() {
+                return .Some(raw)
+            }
+        }
+    }
+    .None
+}
+
+priv fn extract_disposition_param(header_val: str, want_key: str) -> Option<str> {
+    let want = std.text.lower(want_key)
+    for seg in header_val.split(";") {
+        let trimmed = seg.trim()
+        let eq_pos = try { trimmed.find("=")? } catch { NotFound => continue }
+        let key = std.text.lower(trimmed[..eq_pos].trim())
+        if key == want {
+            return .Some(unquote_param(trimmed[(eq_pos + 1u64)..].trim()))
+        }
+    }
+    .None
+}
+
+priv fn find_all_bytes(haystack: [u8], needle: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return out
+    }
+    let nlen = needle.len()
+    let i: u64 = 0u64
+    while i + nlen <= haystack.len() {
+        let matched = for j in 0u64..nlen {
+            if haystack[i + j] != needle[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            out.push(i)
+            i += nlen
+        } else {
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn find_multipart_header_sep(s: [u8]) -> Option<(u64, u64)> {
+    let i: u64 = 0u64
+    while i + 1u64 < s.len() {
+        if i + 3u64 < s.len() && s[i] == '\r' && s[i + 1u64] == '\n' && s[i + 2u64] == '\r' && s[i + 3u64] == '\n' {
+            return .Some((i, i + 4u64))
+        }
+        if s[i] == '\n' && s[i + 1u64] == '\n' {
+            return .Some((i, i + 2u64))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn strip_leading_crlf_pos(s: [u8], start: u64, end: u64) -> u64 {
+    if start + 2u64 <= end && s[start] == '\r' && s[start + 1u64] == '\n' {
+        start + 2u64
+    } else if start + 1u64 <= end && s[start] == '\n' {
+        start + 1u64
+    } else {
+        start
+    }
+}
+
+priv fn strip_trailing_crlf_pos(s: [u8], start: u64, end: u64) -> u64 {
+    if end >= start + 2u64 && s[end - 2u64] == '\r' && s[end - 1u64] == '\n' {
+        end - 2u64
+    } else if end >= start + 1u64 && s[end - 1u64] == '\n' {
+        end - 1u64
+    } else {
+        end
+    }
+}
+
+priv fn strip_trailing_cr(s: str) -> str {
+    if s.ends_with("\r") {
+        s[..(s.len() - 1u64)].clone()
+    } else {
+        s.clone()
+    }
+}
+
+/// Parses a `multipart/form-data` payload from `content_type` and raw `body` bytes,
+/// failing with HTTP `422` [[ValidationError]] when headers or boundaries are malformed.
+pub fn Multipart.parse(content_type: str, body: [u8]) -> Multipart fails { http.Answered } {
+    if !std.text.lower(content_type).contains("multipart/form-data") {
+        fail_multipart<()>("content-type", "Expected multipart/form-data Content-Type")?
+    }
+    let .Some(boundary) = extract_multipart_boundary(content_type) else {
+        return fail_multipart<Multipart>("content-type", "Missing or empty multipart boundary")?
+    }
+    let delim = std.bytes.of_str("--${boundary}")
+    let positions = find_all_bytes(body, delim.view_of())
+    if positions.len() < 2u64 {
+        fail_multipart<()>("body", "Malformed multipart body: missing boundary delimiters")?
+    }
+    let parts: Vec<MultipartPart> = []
+    let saw_end = false
+    for idx in 0u64..positions.len() {
+        let after_delim = positions[idx] + delim.len()
+        if after_delim + 2u64 <= body.len() && body[after_delim] == '-' && body[after_delim + 1u64] == '-' {
+            saw_end = true
+            break
+        }
+        if idx + 1u64 >= positions.len() {
+            break
+        }
+        let sec_end = positions[idx + 1u64]
+        let sec_start = strip_leading_crlf_pos(body, after_delim, sec_end)
+        if sec_start >= sec_end {
+            continue
+        }
+        let sec_slice: [u8] = body[sec_start..sec_end]
+        let (head_end, body_rel_start) = match find_multipart_header_sep(sec_slice) {
+            .Some(pair) => pair,
+            .None => fail_multipart<(u64, u64)>("body", "Malformed multipart part: missing header separator")?,
+        }
+        let head = std.text.from_utf8_lossy(sec_slice[0u64..head_end])
+        let body_end = strip_trailing_crlf_pos(sec_slice, body_rel_start, sec_slice.len())
+        let body_slice: [u8] = sec_slice[body_rel_start..body_end]
+        let name: str = ""
+        let filename: Option<str> = .None
+        let part_ct: str = "text/plain"
+        for line in head.split("\n") {
+            let clean = strip_trailing_cr(line)
+            if clean.is_empty() {
+                continue
+            }
+            let colon = try { clean.find(":")? } catch {
+                NotFound => fail_multipart<u64>("body", "Malformed multipart part header")?,
+            }
+            let hname = std.text.lower(clean[..colon].trim())
+            let hval = clean[(colon + 1u64)..].trim()
+            if hname == "content-disposition" {
+                if extract_disposition_param(hval, "name") is .Some(n) {
+                    name = n
+                }
+                filename = extract_disposition_param(hval, "filename")
+            } else if hname == "content-type" && !hval.is_empty() {
+                part_ct = hval
+            }
+        }
+        if name.is_empty() {
+            fail_multipart<()>("body", "Multipart part missing Content-Disposition name")?
+        }
+        let copied: Vec<u8> = []
+        for b in body_slice {
+            copied.push(b)
+        }
+        parts.push(MultipartPart {
+            name,
+            filename,
+            content_type: part_ct,
+            body: std.text.from_utf8_lossy(body_slice),
+            bytes: move copied,
+        })
+    }
+    if !saw_end {
+        fail_multipart<()>("body", "Malformed multipart body: missing closing boundary")?
+    }
+    Multipart { parts: move parts }
+}
+
+/// Extracts and parses a `multipart/form-data` body from an `http.Request`,
+/// failing with HTTP `422` [[ValidationError]] when invalid.
+pub fn Multipart.from_request(req: http.Request) -> Multipart fails { http.Answered } {
+    let .Some(ct) = req.header("Content-Type") else {
+        return fail_multipart<Multipart>("content-type", "Missing multipart/form-data Content-Type header")?
+    }
+    Multipart.parse(ct, req.body_bytes())?
+}
+
+/// Returns the text body of the first non-file form field named `name`.
+pub fn Multipart.field(m: Multipart, name: str) -> Option<str> {
+    for part in m.parts {
+        if part.name == name && part.filename.is_none() {
+            return .Some(part.body.clone())
+        }
+    }
+    .None
+}
+
+/// Returns a required non-file field named `name`, failing with HTTP `422` when missing.
+pub fn Multipart.require_field(m: Multipart, name: str) -> str fails { http.Answered } {
+    let .Some(val) = m.field(name) else {
+        return fail_multipart<str>(name, "Field required")?
+    }
+    val
+}
+
+/// Returns the first uploaded file part named `name`.
+pub fn Multipart.file(m: Multipart, name: str) -> Option<MultipartPart> {
+    for part in m.parts {
+        if part.name == name && part.filename.is_some() {
+            return .Some(part.clone())
+        }
+    }
+    .None
+}
+
+/// Returns all uploaded file parts named `name`.
+pub fn Multipart.files(m: Multipart, name: str) -> Vec<MultipartPart> {
+    let out: Vec<MultipartPart> = []
+    for part in m.parts {
+        if part.name == name && part.filename.is_some() {
+            out.push(part.clone())
+        }
+    }
+    out
+}

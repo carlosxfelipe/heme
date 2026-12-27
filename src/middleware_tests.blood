@@ -355,7 +355,7 @@ test "ProcessTimeApp and AccessLogApp emit timing headers and structured access 
         MemoryLogger(move log_layer),
         AccessLogApp,
     } {
-        let resp = http.call(.Get, "/items/42")
+        let resp = http.call(.Get, "/items/42", "traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n")
         assert resp.status == 200u16
         assert resp.header("X-Process-Time") == .Some("1.250ms")
         assert resp.header("Server-Timing") == .Some("app;dur=1.250")
@@ -368,6 +368,45 @@ test "ProcessTimeApp and AccessLogApp emit timing headers and structured access 
     assert recorded[0u64].status == 200u16
     assert recorded[0u64].duration_us == 3750u64
     assert recorded[0u64].request_id == "req-1"
+    assert recorded[0u64].trace_parent == "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+}
+
+test "SecurityHeadersConfig.strict emits CSP, HSTS, and Permissions-Policy" {
+    provide { TestEchoLive, TestEchoApi.Http.App, SecurityHeadersApp(SecurityHeadersConfig.strict()) } {
+        let resp = http.call(.Get, "/items/1")
+        assert resp.status == 200u16
+        assert resp.header("X-Content-Type-Options") == .Some("nosniff")
+        assert resp.header("X-Frame-Options") == .Some("DENY")
+        assert resp.header("Content-Security-Policy") == .Some("default-src 'self'")
+        assert resp.header("Strict-Transport-Security") == .Some("max-age=63072000; includeSubDomains; preload")
+        assert resp.header("Permissions-Policy") == .Some("geolocation=(), microphone=(), camera=()")
+    }
+}
+
+test "RateLimitApp ignores spoofed proxy headers unless trust_proxy is enabled" {
+    let clock = std.sync.Shared.new_atomic<u64>(200u64)
+    defer std.sync.Shared.release_atomic(move clock)
+
+    let untrusted = RateLimitConfig { max_requests: 1u64, window_secs: 60u64 }
+    let c1 = clock.share()
+    provide { TestEchoLive, TestEchoApi.Http.App, FixedClock(move c1), RateLimitApp(untrusted) } {
+        let r1 = http.call(.Get, "/items/1", "X-Forwarded-For: 1.1.1.1\r\n")
+        assert r1.status == 200u16
+        // With trust_proxy=false, changing X-Forwarded-For still shares the "global" bucket.
+        let r2 = http.call(.Get, "/items/1", "X-Forwarded-For: 2.2.2.2\r\n")
+        assert r2.status == 429u16
+    }
+
+    let trusted = RateLimitConfig { max_requests: 1u64, window_secs: 60u64, trust_proxy: true }
+    let c2 = clock.share()
+    provide { TestEchoLive, TestEchoApi.Http.App, FixedClock(move c2), RateLimitApp(trusted) } {
+        let r1 = http.call(.Get, "/items/1", "CF-Connecting-IP: 10.0.0.1\r\n")
+        assert r1.status == 200u16
+        let r2 = http.call(.Get, "/items/1", "CF-Connecting-IP: 10.0.0.2\r\n")
+        assert r2.status == 200u16
+        let r3 = http.call(.Get, "/items/1", "CF-Connecting-IP: 10.0.0.1\r\n")
+        assert r3.status == 429u16
+    }
 }
 
 @derive(http.Api)

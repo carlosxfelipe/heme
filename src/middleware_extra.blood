@@ -212,16 +212,30 @@ pub struct ETagConfig {
 }
 
 /// Middleware layer that computes BLAKE3 `ETag` headers on `200` `GET`/`HEAD` responses
-/// and serves `304 Not Modified` when `If-None-Match` matches.
+/// and serves `304 Not Modified` when `If-None-Match` matches. For `HEAD`, evaluates the `GET`
+/// representation so `ETag` matches `GET` and returns `http.Body.SizedEmpty`.
 pub layer ETagApp(config: ETagConfig): http.App needs { http.App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        let method = req.method()
+        let is_head = req.head.method is .Head
+        let is_get = req.head.method is .Get
+        if !is_get && !is_head {
+            return http.App.handle(mut req)
+        }
+        if is_head {
+            req.head.method = .Get
+        }
         let resp = http.App.handle(mut req)
-        if (!(method is .Get) && !(method is .Head)) || resp.status != 200u16 {
+        if is_head {
+            req.head.method = .Head
+        }
+        if resp.status != 200u16 {
+            if is_head {
+                return strip_head_body(move resp)
+            }
             return resp
         }
         let etag: str = match resp.header("ETag") {
@@ -244,7 +258,30 @@ pub layer ETagApp(config: ETagConfig): http.App needs { http.App } {
                 return copy_headers_matching(resp.headers, move not_mod, is_304_preserved_header)
             }
         }
+        if is_head {
+            return strip_head_body(move resp)
+        }
         resp
+    }
+}
+
+priv fn strip_head_body(move resp: http.Response) -> http.Response {
+    let body_len: u64 = match resp.body {
+        .Empty => 0u64,
+        .SizedEmpty(n) => n,
+        .Text(t) => t.len(),
+        .Bytes(b) => b.len(),
+    }
+    let next_body = if body_len == 0u64 {
+        http.Body.Empty
+    } else {
+        http.Body.SizedEmpty(body_len)
+    }
+    http.Response {
+        status: resp.status,
+        content_type: resp.content_type,
+        headers: resp.headers,
+        body: next_body,
     }
 }
 

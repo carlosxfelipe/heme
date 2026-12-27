@@ -6,6 +6,19 @@ pub struct SecurityHeadersConfig {
     pub x_content_type_options: str = "nosniff"
     pub x_frame_options: str = "DENY"
     pub referrer_policy: str = "no-referrer"
+    pub content_security_policy: Option<str> = .None
+    pub strict_transport_security: Option<str> = .None
+    pub permissions_policy: Option<str> = .None
+}
+
+/// Returns a strict production security headers preset including CSP, HSTS, and Permissions-Policy.
+pub fn SecurityHeadersConfig.strict() -> SecurityHeadersConfig {
+    SecurityHeadersConfig {
+        referrer_policy: "strict-origin-when-cross-origin",
+        content_security_policy: .Some("default-src 'self'"),
+        strict_transport_security: .Some("max-age=63072000; includeSubDomains; preload"),
+        permissions_policy: .Some("geolocation=(), microphone=(), camera=()"),
+    }
 }
 
 /// Middleware layer that applies baseline HTTP security headers to every response.
@@ -24,6 +37,15 @@ pub layer SecurityHeadersApp(config: SecurityHeadersConfig): http.App needs { ht
         }
         if !config.referrer_policy.is_empty() {
             resp = resp.with_header("Referrer-Policy", config.referrer_policy)
+        }
+        if config.content_security_policy is .Some(csp) && !csp.is_empty() {
+            resp = resp.with_header("Content-Security-Policy", csp)
+        }
+        if config.strict_transport_security is .Some(hsts) && !hsts.is_empty() {
+            resp = resp.with_header("Strict-Transport-Security", hsts)
+        }
+        if config.permissions_policy is .Some(pp) && !pp.is_empty() {
+            resp = resp.with_header("Permissions-Policy", pp)
         }
         resp
     }
@@ -298,6 +320,10 @@ pub struct RateLimitConfig {
     pub window_secs: u64 = 60u64
     pub key_header: str = ""
     pub path_prefix: str = ""
+    /// When `true`, resolves client IP from `proxy_headers` if `key_header` is empty.
+    /// Defaults to `false` to prevent `X-Forwarded-For` spoofing when exposed without a trusted proxy.
+    pub trust_proxy: bool = false
+    pub proxy_headers: Vec<str> = ["CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"]
 }
 
 /// Result of evaluating a single rate-limit check in [[RateLimiter]].
@@ -377,17 +403,25 @@ priv fn first_header_token(raw: str) -> str {
     head
 }
 
-priv fn resolve_rate_limit_key(req: http.Request, key_header: str) -> str {
-    if !key_header.is_empty() {
-        if req.header(key_header) is .Some(v) {
+priv fn resolve_rate_limit_key(req: http.Request, config: RateLimitConfig) -> str {
+    if !config.key_header.is_empty() {
+        if req.header(config.key_header) is .Some(v) {
             let tok = first_header_token(v)
             if !tok.is_empty() { return tok }
         }
         return "anonymous"
     }
-    if req.header("X-Forwarded-For") is .Some(xff) {
-        let tok = first_header_token(xff)
-        if !tok.is_empty() { return tok }
+    if config.trust_proxy {
+        for hname in config.proxy_headers {
+            if req.header(hname) is .Some(raw) {
+                let tok = if std.text.lower(hname) == "x-forwarded-for" {
+                    first_header_token(raw)
+                } else {
+                    raw.trim()
+                }
+                if !tok.is_empty() { return tok }
+            }
+        }
     }
     "global"
 }
@@ -429,7 +463,7 @@ pub layer RateLimitApp(config: RateLimitConfig): http.App needs { http.App, Rate
         }
 
         let now = RateLimitClock.now_secs()
-        let key = resolve_rate_limit_key(req, config.key_header)
+        let key = resolve_rate_limit_key(req, config)
         let decision = std.sync.Shared.with_mutex(state, { mut rl => rl.check(key, now) })
 
         if !decision.allowed {
@@ -463,6 +497,7 @@ pub struct AccessLogEntry {
     pub status: u16
     pub duration_us: u64
     pub request_id: str = ""
+    pub trace_parent: str = ""
 }
 
 /// Outbound access-log sink used by [[AccessLogApp]].
@@ -524,6 +559,7 @@ pub layer AccessLogApp: http.App needs { http.App, TimingClock, RequestLogger } 
             .Err(_) => "/",
         }
         let incoming_req_id = req.header("X-Request-Id") ?? ""
+        let trace_parent = (req.header("traceparent") ?? "").trim()
         let t0 = TimingClock.now_us()
         let resp = http.App.handle(mut req)
         let t1 = TimingClock.now_us()
@@ -535,6 +571,7 @@ pub layer AccessLogApp: http.App needs { http.App, TimingClock, RequestLogger } 
             status: resp.status,
             duration_us,
             request_id: resp_req_id,
+            trace_parent,
         })
         resp
     }

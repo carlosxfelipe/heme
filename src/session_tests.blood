@@ -1,0 +1,146 @@
+/// Unit and loopback tests for `SessionApp`, `SessionStoreMemory`, `CurrentSession`, and `SessionCookie`.
+namespace heme
+
+@derive(http.Api)
+priv service SessionApi {
+    @http.post(path: "/login", public: true)
+    fn login() -> str
+
+    @http.get(path: "/me", public: true)
+    fn me() -> str
+
+    @http.post(path: "/elevate", public: true)
+    fn elevate() -> str
+
+    @http.post(path: "/logout", public: true)
+    fn logout() -> str
+}
+
+priv layer SessionApiLive: SessionApi needs { CurrentSession } {
+    fn login() -> str {
+        CurrentSession.set_value("user", "alice")
+        "logged_in"
+    }
+
+    fn me() -> str {
+        let user = CurrentSession.get_value("user") ?? "anon"
+        let role = CurrentSession.get_value("role") ?? "none"
+        "${user}:${role}"
+    }
+
+    fn elevate() -> str {
+        CurrentSession.set_value("role", "admin")
+        CurrentSession.rotate()
+        "elevated"
+    }
+
+    fn logout() -> str {
+        CurrentSession.destroy()
+        "logged_out"
+    }
+}
+
+priv fn extract_set_cookie_sid(resp: http.Response, cookie_name: str) -> str {
+    let sc = resp.header("Set-Cookie") ?? ""
+    let prefix = "${cookie_name}="
+    let start = try { sc.find(prefix)? } catch { NotFound => return "" }
+    let rest = sc[(start + prefix.len())..]
+    match (try rest.find(";")) {
+        .Ok(semi) => rest[..semi].clone(),
+        .Err(_) => rest.clone(),
+    }
+}
+
+test "SessionCookie formats RFC 6265 Set-Cookie attributes and strips CRLF/semicolons" {
+    let c = SessionCookie {
+        name: "sid",
+        value: "abc\r\n;evil",
+        path: .Some("/"),
+        domain: .Some("example.com"),
+        max_age: .Some(3600u64),
+        http_only: true,
+        secure: true,
+        same_site: .Some(.Strict),
+    }
+    let header = c.to_header_value()
+    assert header == "sid=abcevil; Path=/; Domain=example.com; Max-Age=3600; HttpOnly; Secure; SameSite=Strict"
+}
+
+test "SessionApp handles Save, Rotate (invalidates old ID), Destroy (Max-Age=0), and request isolation" {
+    let cfg = SessionConfig {
+        cookie_name: "heme_sid",
+        secure: true,
+        same_site: .Lax,
+        max_age: .Some(1800u64),
+    }
+    provide {
+        SessionStoreMemory,
+        SessionIdGenCounter("sess"),
+        CurrentSessionMemory,
+        SessionApiLive,
+        SessionApi.Http.App,
+        SessionApp(cfg),
+    } {
+        // Anonymous request starts with no session.
+        let anon1 = http.call(.Get, "/me")
+        assert anon1.status == 200u16
+        assert std.text.from_utf8_slice(anon1.body.as_bytes())? == "anon:none"
+        assert anon1.header("Set-Cookie") is .None
+
+        // Login creates and saves a session, emitting Set-Cookie.
+        let login = http.call(.Post, "/login")
+        assert login.status == 200u16
+        let sc1 = login.header("Set-Cookie") ?? ""
+        assert sc1.contains("HttpOnly")
+        assert sc1.contains("Secure")
+        assert sc1.contains("SameSite=Lax")
+        assert sc1.contains("Max-Age=1800")
+        let sid1 = extract_set_cookie_sid(login, "heme_sid")
+        assert sid1 == "sess-1"
+
+        // Follow-up request without cookie must not see previous session.
+        let anon2 = http.call(.Get, "/me")
+        assert std.text.from_utf8_slice(anon2.body.as_bytes())? == "anon:none"
+
+        // Follow-up request with cookie reads stored session.
+        let me1 = http.call(.Get, "/me", "Cookie: heme_sid=${sid1}\r\n")
+        assert std.text.from_utf8_slice(me1.body.as_bytes())? == "alice:none"
+        assert me1.header("Set-Cookie") is .None
+
+        // Rotate preserves data under a fresh ID and deletes old ID.
+        let elev = http.call(.Post, "/elevate", "Cookie: heme_sid=${sid1}\r\n")
+        let sid2 = extract_set_cookie_sid(elev, "heme_sid")
+        assert sid2 == "sess-2"
+
+        let old_check = http.call(.Get, "/me", "Cookie: heme_sid=${sid1}\r\n")
+        assert std.text.from_utf8_slice(old_check.body.as_bytes())? == "anon:none"
+
+        let new_check = http.call(.Get, "/me", "Cookie: heme_sid=${sid2}\r\n")
+        assert std.text.from_utf8_slice(new_check.body.as_bytes())? == "alice:admin"
+
+        // Destroy deletes session and expires cookie with Max-Age=0.
+        let out = http.call(.Post, "/logout", "Cookie: heme_sid=${sid2}\r\n")
+        let sc_out = out.header("Set-Cookie") ?? ""
+        assert sc_out.contains("heme_sid=;")
+        assert sc_out.contains("Max-Age=0")
+
+        let after_out = http.call(.Get, "/me", "Cookie: heme_sid=${sid2}\r\n")
+        assert std.text.from_utf8_slice(after_out.body.as_bytes())? == "anon:none"
+    }
+}
+
+test "SessionApp auto_create provisions a cookie on first request" {
+    let cfg = SessionConfig { auto_create: true }
+    provide {
+        SessionStoreMemory,
+        SessionIdGenCounter("auto"),
+        CurrentSessionMemory,
+        SessionApiLive,
+        SessionApi.Http.App,
+        SessionApp(cfg),
+    } {
+        let first = http.call(.Get, "/me")
+        let sid = extract_set_cookie_sid(first, "heme_session")
+        assert sid == "auto-1"
+    }
+}

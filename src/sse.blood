@@ -170,3 +170,86 @@ pub fn parse_sse_events(raw: str) -> Vec<http.SseEvent> fails { http.BadReply } 
     }
     out
 }
+
+// ── ChunkStream (NDJSON & binary chunked payload builder) ───────────────────────────────────
+
+/// Builder for buffered chunked/NDJSON or raw binary streaming responses (`caps: []`).
+pub struct ChunkStream {
+    priv buf: std.bytes.Bytes
+    priv status: u16
+    priv content_type: str
+    priv extra_headers: Vec<HttpHeader>
+}
+
+/// Creates a new [[ChunkStream]] with `content_type`.
+pub fn ChunkStream.new(content_type: str) -> ChunkStream {
+    ChunkStream {
+        buf: std.bytes.Bytes.new(),
+        status: 200u16,
+        content_type: content_type.clone(),
+        extra_headers: [],
+    }
+}
+
+/// Creates an `application/x-ndjson` [[ChunkStream]].
+pub fn ChunkStream.ndjson() -> ChunkStream {
+    ChunkStream.new("application/x-ndjson; charset=utf-8")
+}
+
+/// Overrides the HTTP status code on `s`.
+pub fn ChunkStream.with_status(move s: ChunkStream, status: u16) -> ChunkStream {
+    ChunkStream { status, ..s }
+}
+
+/// Adds an HTTP response header to `s`.
+pub fn ChunkStream.with_header(move s: ChunkStream, name: str, value: str) -> ChunkStream {
+    s.extra_headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    s
+}
+
+/// Appends a raw UTF-8 text chunk to `s`.
+pub fn ChunkStream.write(mut s: ChunkStream, chunk: str) {
+    s.buf.push_str(chunk)
+}
+
+/// Appends raw binary bytes to `s` (preserving non-UTF-8 payloads).
+pub fn ChunkStream.write_bytes(mut s: ChunkStream, data: [u8]) {
+    s.buf.push_bytes(data)
+}
+
+/// Appends `line` followed by `\n`.
+pub fn ChunkStream.write_line(mut s: ChunkStream, line: str) {
+    s.buf.push_str(line)
+    s.buf.push_byte('\n')
+}
+
+/// Appends a JSON-encoded `value` followed by `\n` (NDJSON).
+pub fn ChunkStream.write_json_line<T: std.Json>(mut s: ChunkStream, value: T) {
+    s.buf.push_str(std.json.encode(value))
+    s.buf.push_byte('\n')
+}
+
+/// Borrows the current accumulated bytes of `s`.
+pub fn ChunkStream.as_bytes(s: ChunkStream) -> [u8] from { s } {
+    s.buf.view_of()
+}
+
+/// Consumes `s` and returns its underlying `Bytes` buffer.
+pub fn ChunkStream.into_bytes(move s: ChunkStream) -> std.bytes.Bytes {
+    s.buf
+}
+
+/// Consumes `s` and builds an `http.Response` preserving exact binary or NDJSON bytes.
+pub fn ChunkStream.to_response(move s: ChunkStream) -> http.Response {
+    let raw = std.bytes.Bytes.into_vec(move s.buf)
+    let resp = http.Response {
+        status: s.status,
+        content_type: s.content_type,
+        headers: "",
+        body: http.Body.Bytes(move raw),
+    }
+    for h in s.extra_headers {
+        resp = resp.with_added_header(h.name, h.value)
+    }
+    resp
+}

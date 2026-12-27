@@ -88,3 +88,24 @@ test "generate_openapi documents text/event-stream when OperationDoc.sse is true
     let sse_schema = doc.get("paths")?.get("/events")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("text/event-stream")?.get("schema")?
     assert sse_schema.get("type")?.as_str() == .Some("string")
 }
+
+test "ChunkStream builds NDJSON and binary streaming responses" {
+    let nd = ChunkStream.ndjson()
+        .with_status(200u16)
+        .with_header("X-Chunk-Mode", "ndjson")
+    nd.write_json_line(StreamTokenEvent { seq: 1u64, token: "a" })
+    nd.write_json_line(StreamTokenEvent { seq: 2u64, token: "b" })
+    let resp = nd.to_response()
+    assert resp.status == 200u16
+    assert resp.content_type == "application/x-ndjson; charset=utf-8"
+    assert resp.header("X-Chunk-Mode") == .Some("ndjson")
+    let text = std.text.from_utf8_slice(resp.body.as_bytes())?
+    assert text == "{\"seq\":1,\"token\":\"a\"}\n{\"seq\":2,\"token\":\"b\"}\n"
+
+    let bin = ChunkStream.new("application/octet-stream").with_status(206u16)
+    let raw_bytes: Vec<u8> = [0x00u8, 0xFEu8, 0xFFu8]
+    bin.write_bytes(raw_bytes.view_of())
+    let bin_resp = bin.to_response()
+    assert bin_resp.status == 206u16
+    assert bin_resp.body.as_bytes() == raw_bytes.view_of()
+}

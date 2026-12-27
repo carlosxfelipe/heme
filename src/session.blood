@@ -1,0 +1,442 @@
+/// Pure server-side session management (`SessionStore`, `CurrentSession`, `SessionApp`)
+/// and RFC 6265 `Set-Cookie` serialization (`caps: []`).
+namespace heme
+
+/// Cookie `SameSite` attribute policy.
+@derive(Copy, Eq, Show, std.Json)
+pub enum SameSite {
+    Strict,
+    Lax,
+    None,
+}
+
+/// Returns the `Set-Cookie` attribute token for `s`.
+pub fn SameSite.as_str(s: SameSite) -> str {
+    match s {
+        .Strict => "Strict",
+        .Lax => "Lax",
+        .None => "None",
+    }
+}
+
+/// HTTP cookie descriptor for `Set-Cookie` header serialization.
+@derive(Eq, Show, std.Json)
+pub struct SessionCookie {
+    pub name: str
+    pub value: str
+    pub path: Option<str> = .None
+    pub domain: Option<str> = .None
+    pub max_age: Option<u64> = .None
+    pub http_only: bool = true
+    pub secure: bool = false
+    pub same_site: Option<SameSite> = .Some(.Lax)
+}
+
+priv fn sanitize_cookie_token(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b != '\r' && b != '\n' && b != ';' {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Formats `c` as an RFC 6265 `Set-Cookie` header value.
+pub fn SessionCookie.to_header_value(c: SessionCookie) -> str {
+    let out: str = ""
+    out.push(sanitize_cookie_token(c.name))
+    out.push("=")
+    out.push(sanitize_cookie_token(c.value))
+    if c.path is .Some(p) {
+        out.push("; Path=")
+        out.push(sanitize_cookie_token(p))
+    }
+    if c.domain is .Some(d) {
+        out.push("; Domain=")
+        out.push(sanitize_cookie_token(d))
+    }
+    if c.max_age is .Some(age) {
+        out.push("; Max-Age=")
+        std.text.push_u64(mut out, age)
+    }
+    if c.http_only {
+        out.push("; HttpOnly")
+    }
+    if c.secure {
+        out.push("; Secure")
+    }
+    if c.same_site is .Some(ss) {
+        out.push("; SameSite=")
+        out.push(ss.as_str())
+    }
+    out
+}
+
+/// A single key/value entry inside a server-side [[Session]].
+@derive(Eq, Show, std.Json)
+pub struct SessionEntry {
+    pub key: str
+    pub value: str
+}
+
+/// Request-scoped server-side session state.
+@derive(Eq, Show, std.Json)
+pub struct Session {
+    pub id: str
+    pub data: Vec<SessionEntry> = []
+    pub is_new: bool = false
+    pub dirty: bool = false
+}
+
+/// Creates a new empty [[Session]] with `id`.
+pub fn Session.new(id: str) -> Session {
+    Session { id: id.clone(), data: [], is_new: true, dirty: false }
+}
+
+/// Looks up `key` inside `s`.
+pub fn Session.get(s: Session, key: str) -> Option<str> {
+    for entry in s.data {
+        if entry.key == key {
+            return .Some(entry.value.clone())
+        }
+    }
+    .None
+}
+
+/// Sets `key` to `value` in `s` and marks `s.dirty = true`.
+pub fn Session.set(mut s: Session, key: str, value: str) {
+    for entry in mut s.data {
+        if entry.key == key {
+            entry.value = value.clone()
+            s.dirty = true
+            return
+        }
+    }
+    s.data.push(SessionEntry { key: key.clone(), value: value.clone() })
+    s.dirty = true
+}
+
+/// Removes `key` from `s` if present and marks `s.dirty = true`.
+pub fn Session.remove(mut s: Session, key: str) -> Option<str> {
+    for i in 0u64..s.data.len() {
+        if s.data[i].key == key {
+            let removed = (try s.data.remove(i)).ok()
+            if removed is .Some(entry) {
+                s.dirty = true
+                return .Some(entry.value)
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Session ID generator service used by [[SessionApp]].
+/// Production deployments should back this with a CSPRNG layer (e.g. `std.sys.Random`).
+pub service SessionIdGen {
+    fn next_id() -> str
+}
+
+/// Deterministic counter-based [[SessionIdGen]] layer (`<prefix>-1`, `<prefix>-2`, ...) for tests.
+pub layer SessionIdGenCounter(prefix: str): SessionIdGen {
+    let seq: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+
+    fn next_id() -> str {
+        let n = seq.fetch_add(1u64, std.sync.Ordering.Relaxed) + 1u64
+        "${prefix}-${n}"
+    }
+}
+
+/// Backing store for server-side sessions used by [[SessionApp]].
+pub service SessionStore {
+    fn load_session(id: str) -> Option<Session>
+    fn save_session(s: Session)
+    fn delete_session(id: str)
+}
+
+priv fn new_session_store_box() -> std.sync.Shared<std.sync.Mutex<Map<str, Session>>> {
+    std.sync.Shared.new_mutex<Map<str, Session>>(Map.new())
+}
+
+priv fn release_session_store_box(move b: std.sync.Shared<std.sync.Mutex<Map<str, Session>>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
+/// In-memory [[SessionStore]] layer safe for synchronous `http.App` handlers and offline tests.
+pub layer SessionStoreMemory: SessionStore {
+    let store: std.sync.Shared<std.sync.Mutex<Map<str, Session>>> = new_session_store_box()
+    defer release_session_store_box(move store)
+
+    fn load_session(id: str) -> Option<Session> {
+        std.sync.Shared.with_mutex(store, { map => map.lookup(id) })
+    }
+
+    fn save_session(s: Session) {
+        let id = s.id.clone()
+        std.sync.Shared.with_mutex(store, { mut map =>
+            map.insert(id, s.clone())
+        })
+    }
+
+    fn delete_session(id: str) {
+        std.sync.Shared.with_mutex(store, { mut map =>
+            let _ = map.remove(id)
+        })
+    }
+}
+
+/// Outcome captured from [[CurrentSessionSlot]] at the end of a request.
+@derive(Eq, Show)
+pub struct SessionOutcome {
+    pub session: Option<Session> = .None
+    pub rotate: bool = false
+    pub destroy: bool = false
+}
+
+/// Request-scoped session context managed by [[SessionApp]].
+pub service CurrentSession {
+    fn get() -> Option<Session>
+    fn get_value(key: str) -> Option<str>
+    fn set_value(key: str, value: str)
+    fn remove_value(key: str) -> Option<str>
+    fn rotate()
+    fn destroy()
+}
+
+/// Lifecycle slot for [[CurrentSession]] managed by [[SessionApp]].
+pub service CurrentSessionSlot {
+    fn begin(initial: Option<Session>)
+    fn take_outcome() -> SessionOutcome
+    fn clear()
+}
+
+priv fn new_session_outcome_box() -> std.sync.Shared<std.sync.Mutex<SessionOutcome>> {
+    std.sync.Shared.new_mutex<SessionOutcome>(SessionOutcome {})
+}
+
+priv fn release_session_outcome_box(move b: std.sync.Shared<std.sync.Mutex<SessionOutcome>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
+/// In-memory [[CurrentSession]] and [[CurrentSessionSlot]] layer for synchronous `http.App` handlers.
+pub layer CurrentSessionMemory: CurrentSession, CurrentSessionSlot {
+    let slot: std.sync.Shared<std.sync.Mutex<SessionOutcome>> = new_session_outcome_box()
+    defer release_session_outcome_box(move slot)
+
+    fn begin(initial: Option<Session>) {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            cur = SessionOutcome { session: initial.clone(), rotate: false, destroy: false }
+        })
+    }
+
+    fn take_outcome() -> SessionOutcome {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            let out = cur.clone()
+            cur = SessionOutcome {}
+            out
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            cur = SessionOutcome {}
+        })
+    }
+
+    fn get() -> Option<Session> {
+        std.sync.Shared.with_mutex(slot, { cur =>
+            if cur.destroy {
+                .None
+            } else {
+                cur.session.clone()
+            }
+        })
+    }
+
+    fn get_value(key: str) -> Option<str> {
+        std.sync.Shared.with_mutex(slot, { cur =>
+            if cur.destroy {
+                return .None
+            }
+            match cur.session {
+                .Some(s) => s.get(key),
+                .None => .None,
+            }
+        })
+    }
+
+    fn set_value(key: str, value: str) {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            cur.destroy = false
+            match cur.session {
+                .Some(s) => {
+                    let next_s = s.clone()
+                    next_s.set(key, value)
+                    cur.session = .Some(next_s)
+                },
+                .None => {
+                    let fresh = Session.new("")
+                    fresh.set(key, value)
+                    cur.session = .Some(fresh)
+                },
+            }
+        })
+    }
+
+    fn remove_value(key: str) -> Option<str> {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            if cur.destroy {
+                return .None
+            }
+            match cur.session {
+                .Some(s) => {
+                    let next_s = s.clone()
+                    let removed = next_s.remove(key)
+                    cur.session = .Some(next_s)
+                    removed
+                },
+                .None => .None,
+            }
+        })
+    }
+
+    fn rotate() {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            cur.destroy = false
+            cur.rotate = true
+            if cur.session.is_none() {
+                cur.session = .Some(Session.new(""))
+            }
+        })
+    }
+
+    fn destroy() {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            cur.destroy = true
+            cur.rotate = false
+            cur.session = .None
+        })
+    }
+}
+
+/// Configuration for [[SessionApp]].
+@derive(Eq, Show)
+pub struct SessionConfig {
+    pub cookie_name: str = "heme_session"
+    pub path: str = "/"
+    pub domain: Option<str> = .None
+    pub http_only: bool = true
+    pub secure: bool = false
+    pub same_site: SameSite = .Lax
+    pub max_age: Option<u64> = .None
+    pub auto_create: bool = false
+}
+
+priv fn build_session_cookie(config: SessionConfig, value: str, max_age: Option<u64>) -> str {
+    SessionCookie {
+        name: config.cookie_name.clone(),
+        value: value.clone(),
+        path: .Some(config.path.clone()),
+        domain: config.domain.clone(),
+        max_age,
+        http_only: config.http_only,
+        secure: config.secure,
+        same_site: .Some(config.same_site),
+    }.to_header_value()
+}
+
+/// Middleware layer loading/persisting server-side sessions via [[SessionStore]] and populating
+/// [[CurrentSession]] for the duration of each request (`Save`, `Rotate`, `Destroy`).
+pub layer SessionApp(config: SessionConfig): http.App
+    needs { http.App, SessionStore, SessionIdGen, CurrentSessionSlot } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let incoming_id: Option<str> = match req.header("Cookie") {
+            .Some(hdr) => match http.Cookie.get(hdr, config.cookie_name) {
+                .Some(sid) if !sid.trim().is_empty() => .Some(sid.trim()),
+                _ => .None,
+            },
+            .None => .None,
+        }
+        let loaded: Option<Session> = match incoming_id {
+            .Some(sid) => SessionStore.load_session(sid),
+            .None => .None,
+        }
+        let active: Option<Session> = match loaded {
+            .Some(s) => .Some(Session { is_new: false, ..s }),
+            .None => {
+                if config.auto_create {
+                    let fresh = Session.new(SessionIdGen.next_id())
+                    SessionStore.save_session(fresh)
+                    .Some(fresh)
+                } else {
+                    .None
+                }
+            },
+        }
+        let active_id: Option<str> = match active {
+            .Some(s) => .Some(s.id.clone()),
+            .None => .None,
+        }
+        let created_id: Option<str> = match active {
+            .Some(s) if s.is_new => .Some(s.id.clone()),
+            _ => .None,
+        }
+
+        CurrentSessionSlot.begin(active)
+        defer CurrentSessionSlot.clear()
+
+        let resp = http.App.handle(mut req)
+        let outcome = CurrentSessionSlot.take_outcome()
+
+        if outcome.destroy {
+            if active_id is .Some(old_id) {
+                SessionStore.delete_session(old_id)
+            } else if incoming_id is .Some(prev) {
+                SessionStore.delete_session(prev)
+            }
+            let clear_hdr = build_session_cookie(config, "", .Some(0u64))
+            return resp.with_added_header("Set-Cookie", clear_hdr)
+        }
+
+        if outcome.rotate {
+            let old_id = active_id ?? (incoming_id ?? "")
+            let new_id = SessionIdGen.next_id()
+            if !old_id.is_empty() && old_id != new_id {
+                SessionStore.delete_session(old_id)
+            }
+            let base = outcome.session ?? Session.new(new_id)
+            let saved = Session { id: new_id.clone(), is_new: false, dirty: false, ..base }
+            SessionStore.save_session(saved)
+            let set_hdr = build_session_cookie(config, new_id, config.max_age)
+            return resp.with_added_header("Set-Cookie", set_hdr)
+        }
+
+        if outcome.session is .Some(s) && s.dirty {
+            let save_id = if s.id.is_empty() { SessionIdGen.next_id() } else { s.id.clone() }
+            let saved = Session { id: save_id.clone(), is_new: false, dirty: false, ..s }
+            SessionStore.save_session(saved)
+            let needs_cookie = match incoming_id {
+                .Some(prev) => prev != save_id,
+                .None => true,
+            }
+            if needs_cookie {
+                let set_hdr = build_session_cookie(config, save_id, config.max_age)
+                return resp.with_added_header("Set-Cookie", set_hdr)
+            }
+            return resp
+        }
+
+        if created_id is .Some(sid) {
+            let set_hdr = build_session_cookie(config, sid, config.max_age)
+            return resp.with_added_header("Set-Cookie", set_hdr)
+        }
+
+        resp
+    }
+}
