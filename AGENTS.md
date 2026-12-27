@@ -25,7 +25,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/*_tests.blood` | Unit, loopback, multipart, session, SSE/chunk, `pkg/verify` property & stateful conformance/liveness/mutation, and Blood VM `@tag("fuzz")` tests |
 | `packages/static/` | Standalone `heme_static` workspace member (`StaticFilesApp`, `serve_file`, traversal jail, ETag/304, Range/206/416, `MemFs` tests) |
 | `scripts/verify.sh` | Full verification gate (`check`, `lint`, `test`, `--release --guard`, `--asan`, `--engine vm --tag fuzz`) |
-| `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `main.blood`, tests) |
+| `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `public/` `/app` UI, `main.blood`, tests) |
 | `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API, `admin/` Admin UI, `seed_main.blood`, tests) |
 | `examples/streaming/` | Standalone `heme_streaming` workspace member (SSE `Last-Event-ID`, NDJSON `ChunkStream`, `Multipart` upload, `SessionApp`, `StaticFilesApp` UI, tests) |
 | `package.blood`, `workspace.blood` | Library and workspace manifests (`src: "src"`, `members: [".", "examples/*", "packages/*"]`) |

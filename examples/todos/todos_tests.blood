@@ -133,3 +133,44 @@ test "Todos production middleware stack enforces BodyLimit, Compress, SecurityHe
         assert too_big.header("X-Frame-Options") == .Some("DENY")
     }
 }
+
+test "Todos StaticFilesApp serves /app assets (MemFs) and TodosRootRedirectApp redirects / to /app" {
+    let spec = todos_openapi_json()
+    let docs_opts = heme.DocsOptions { redirect_root: false }
+    let static_cfg = heme.static.StaticConfig { root_dir: "/srv/todos", url_prefix: "/app" }
+
+    provide {
+        std.sys.MemFs(),
+        TodosInMemory,
+        TodosApi.Http.App,
+        heme.static.StaticFilesApp(static_cfg),
+        heme.DocsApp(spec, docs_opts),
+        TodosRootRedirectApp("/app"),
+        heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+    } {
+        (try std.sys.Fs.make_dir_all("/srv/todos"))?
+        (try std.sys.Fs.write("/srv/todos/index.html", std.bytes.of_str("<h1>Todos App</h1>")))?
+        (try std.sys.Fs.write("/srv/todos/app.css", std.bytes.of_str("body{margin:0}")))?
+        (try std.sys.Fs.write("/srv/todos/app.js", std.bytes.of_str("console.log('todos')")))?
+
+        let root_redir = http.call(.Get, "/")
+        assert root_redir.status == 302u16
+        assert root_redir.header("Location") == .Some("/app")
+
+        let page = http.call(.Get, "/app")
+        assert page.status == 200u16
+        assert page.content_type == "text/html; charset=utf-8"
+        assert std.text.from_utf8_slice(page.body.as_bytes())? == "<h1>Todos App</h1>"
+
+        let css = http.call(.Get, "/app/app.css")
+        assert css.status == 200u16
+        assert css.content_type == "text/css; charset=utf-8"
+
+        let js = http.call(.Get, "/app/app.js")
+        assert js.status == 200u16
+        assert js.content_type == "text/javascript; charset=utf-8"
+
+        let trav = http.call(.Get, "/app/%2e%2e/secret")
+        assert trav.status == 400u16
+    }
+}

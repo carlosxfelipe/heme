@@ -58,7 +58,7 @@ heme/
 ├── scripts/
 │   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)
 └── examples/
-    ├── todos/                   # Todo List CRUD example (`heme_todos`, port 3000)
+    ├── todos/                   # Todo List CRUD & /app UI example (`heme_todos`, port 3000)
     ├── auth/                    # JWT, Argon2id, OTP reset, seed CLI, Admin RBAC & /admin UI example (`heme_auth`, port 8000)
     └── streaming/               # SSE, NDJSON ChunkStream, Multipart upload, SessionApp & StaticFilesApp demo (`heme_streaming`, port 3001)
 ```
@@ -73,7 +73,8 @@ blood run todos_example.main
 ```
 
 Then open:
-- Scalar UI: `http://127.0.0.1:3000/` (redirects to `/docs`)
+- Todos UI: `http://127.0.0.1:3000/` (redirects to `/app`)
+- Scalar UI: `http://127.0.0.1:3000/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:3000/openapi.json`
 
 ### Auth & RBAC API (`examples/auth`)

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>App Demo</title>
+  <script>
+    (function () {
+      var mode = localStorage.getItem("theme");
+      if (mode !== "light" && mode !== "dark" && mode !== "auto") {
+        mode = "auto";
+      }
+      document.documentElement.dataset.theme = mode;
+    })();
+  </script>
+  <link rel="stylesheet" href="/app/app.css" />
+</head>
+<body>
+  <header class="panel-header">
+    <a class="panel-brand" href="/app">App Demo</a>
+    <div class="panel-header-actions">
+      <nav class="panel-nav">
+        <a href="/docs">API Docs</a>
+        <a href="/openapi.json">OpenAPI 3.1</a>
+      </nav>
+      <button type="button" class="theme-toggle" id="panel-theme-toggle" aria-label="Toggle theme" title="Toggle theme">
+        <svg class="theme-icon-auto" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Zm0 18V4a8 8 0 0 1 0 16Z" />
+        </svg>
+        <svg class="theme-icon-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.5"></circle>
+          <line x1="12" y1="2" x2="12" y2="4.5"></line>
+          <line x1="12" y1="19.5" x2="12" y2="22"></line>
+          <line x1="4.93" y1="4.93" x2="6.7" y2="6.7"></line>
+          <line x1="17.3" y1="17.3" x2="19.07" y2="19.07"></line>
+          <line x1="2" y1="12" x2="4.5" y2="12"></line>
+          <line x1="19.5" y1="12" x2="22" y2="12"></line>
+          <line x1="4.93" y1="19.07" x2="6.7" y2="17.3"></line>
+          <line x1="17.3" y1="6.7" x2="19.07" y2="4.93"></line>
+        </svg>
+        <svg class="theme-icon-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="panel-breadcrumbs">
+    <a href="/app">Home</a> › Todos
+  </div>
+
+  <main class="panel-container">
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">Todos</h1>
+        <p class="page-subtitle" id="todos-count">Loading...</p>
+      </div>
+    </div>
+
+    <ul class="messages" id="todos-messages" hidden></ul>
+
+    <div class="card">
+      <div class="card-header">New todo</div>
+      <div class="card-body">
+        <form id="todo-create-form" class="form-grid-create" novalidate>
+          <div class="field" style="margin-bottom: 0;">
+            <label for="id_title">Title</label>
+            <input id="id_title" type="text" name="title" placeholder="e.g. Ship Blood API" required />
+            <ul class="errorlist" id="create-title-err" hidden></ul>
+          </div>
+          <div class="field" style="margin-bottom: 0;">
+            <label for="id_priority">Priority</label>
+            <select id="id_priority" name="priority">
+              <option value="Low">Low</option>
+              <option value="Normal" selected>Normal</option>
+              <option value="High">High</option>
+            </select>
+          </div>
+          <div class="actions-row">
+            <button type="submit" class="btn btn-primary">+ Create todo</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">Search &amp; filters</div>
+      <div class="card-body">
+        <form id="todo-filter-form" class="filter-form">
+          <div class="field" style="margin-bottom: 0;">
+            <label for="filter_done">Status</label>
+            <select id="filter_done" name="done">
+              <option value="">All</option>
+              <option value="false">Pending</option>
+              <option value="true">Done</option>
+            </select>
+          </div>
+          <div class="field" style="margin-bottom: 0;">
+            <label for="filter_priority">Priority</label>
+            <select id="filter_priority" name="priority">
+              <option value="">All</option>
+              <option value="Low">Low</option>
+              <option value="Normal">Normal</option>
+              <option value="High">High</option>
+            </select>
+          </div>
+          <div class="actions-row">
+            <button type="submit" class="btn btn-primary">Filter</button>
+            <button type="button" id="filter-clear-btn" class="btn btn-secondary">Clear</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Title</th>
+              <th>Priority</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="todos-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <script src="/app/app.js"></script>
+</body>
+</html>
