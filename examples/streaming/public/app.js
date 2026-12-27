@@ -21,7 +21,9 @@
 
     function cycleTheme() {
       var currentTheme = localStorage.getItem("theme") || "auto";
-      var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      var prefersDark = window.matchMedia(
+        "(prefers-color-scheme: dark)",
+      ).matches;
       if (prefersDark) {
         if (currentTheme === "auto") setTheme("light");
         else if (currentTheme === "light") setTheme("dark");
@@ -53,7 +55,9 @@
   function setStatusBadge(el, status) {
     if (!el) return;
     el.textContent = "HTTP " + status;
-    el.className = "badge " + (status >= 200 && status < 300 ? "badge-success" : "badge-danger");
+    el.className =
+      "badge " +
+      (status >= 200 && status < 300 ? "badge-success" : "badge-danger");
   }
 
   initThemeToggle();
@@ -61,71 +65,88 @@
   var outStream = document.getElementById("stream-out");
   var streamBadge = document.getElementById("stream-badge");
 
-  document.getElementById("btn-sse-all").addEventListener("click", async function () {
-    var res = await fetch("/events");
-    setStatusBadge(streamBadge, res.status);
-    outStream.textContent = formatResponseText(res, await res.text());
-  });
-
-  document.getElementById("btn-sse").addEventListener("click", async function () {
-    var res = await fetch("/events", { headers: { "Last-Event-ID": "1" } });
-    setStatusBadge(streamBadge, res.status);
-    outStream.textContent = formatResponseText(res, await res.text());
-  });
-
-  document.getElementById("btn-ndjson").addEventListener("click", async function () {
-    var res = await fetch("/events.ndjson");
-    setStatusBadge(streamBadge, res.status);
-    outStream.textContent = formatResponseText(res, await res.text());
-  });
-
-  document.getElementById("publish-form").addEventListener("submit", async function (e) {
-    e.preventDefault();
-    var topic = (document.getElementById("id_topic").value || "").trim();
-    var payload = (document.getElementById("id_payload").value || "").trim();
-    var res = await fetch("/events", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ topic: topic, payload: payload }),
+  document
+    .getElementById("btn-sse-all")
+    .addEventListener("click", async function () {
+      var res = await fetch("/events");
+      setStatusBadge(streamBadge, res.status);
+      outStream.textContent = formatResponseText(res, await res.text());
     });
-    setStatusBadge(streamBadge, res.status);
-    outStream.textContent = formatResponseText(res, await res.text());
-  });
+
+  document
+    .getElementById("btn-sse")
+    .addEventListener("click", async function () {
+      var res = await fetch("/events", { headers: { "Last-Event-ID": "1" } });
+      setStatusBadge(streamBadge, res.status);
+      outStream.textContent = formatResponseText(res, await res.text());
+    });
+
+  document
+    .getElementById("btn-ndjson")
+    .addEventListener("click", async function () {
+      var res = await fetch("/events.ndjson");
+      setStatusBadge(streamBadge, res.status);
+      outStream.textContent = formatResponseText(res, await res.text());
+    });
+
+  document
+    .getElementById("publish-form")
+    .addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var topic = (document.getElementById("id_topic").value || "").trim();
+      var payload = (document.getElementById("id_payload").value || "").trim();
+      var res = await fetch("/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic: topic, payload: payload }),
+      });
+      setStatusBadge(streamBadge, res.status);
+      outStream.textContent = formatResponseText(res, await res.text());
+    });
 
   var outUpload = document.getElementById("upload-out");
   var uploadBadge = document.getElementById("upload-badge");
 
-  document.getElementById("upload-form").addEventListener("submit", async function (e) {
-    e.preventDefault();
-    var fd = new FormData(e.target);
-    var res = await fetch("/upload", { method: "POST", body: fd });
-    setStatusBadge(uploadBadge, res.status);
-    outUpload.textContent = formatResponseText(res, await res.text());
-  });
+  document
+    .getElementById("upload-form")
+    .addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var fd = new FormData(e.target);
+      var res = await fetch("/upload", { method: "POST", body: fd });
+      setStatusBadge(uploadBadge, res.status);
+      outUpload.textContent = formatResponseText(res, await res.text());
+    });
 
   var outSess = document.getElementById("sess-out");
   var sessBadge = document.getElementById("sess-badge");
 
-  document.getElementById("btn-sess").addEventListener("click", async function () {
-    var res = await fetch("/session");
-    setStatusBadge(sessBadge, res.status);
-    outSess.textContent = formatResponseText(res, await res.text());
-  });
-
-  document.getElementById("btn-login").addEventListener("click", async function () {
-    var nickname = (document.getElementById("id_nickname").value || "").trim() || "alice";
-    var res = await fetch("/session/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ nickname: nickname }),
+  document
+    .getElementById("btn-sess")
+    .addEventListener("click", async function () {
+      var res = await fetch("/session");
+      setStatusBadge(sessBadge, res.status);
+      outSess.textContent = formatResponseText(res, await res.text());
     });
-    setStatusBadge(sessBadge, res.status);
-    outSess.textContent = formatResponseText(res, await res.text());
-  });
 
-  document.getElementById("btn-logout").addEventListener("click", async function () {
-    var res = await fetch("/session/logout", { method: "POST" });
-    setStatusBadge(sessBadge, res.status);
-    outSess.textContent = formatResponseText(res, await res.text());
-  });
+  document
+    .getElementById("btn-login")
+    .addEventListener("click", async function () {
+      var nickname =
+        (document.getElementById("id_nickname").value || "").trim() || "alice";
+      var res = await fetch("/session/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname: nickname }),
+      });
+      setStatusBadge(sessBadge, res.status);
+      outSess.textContent = formatResponseText(res, await res.text());
+    });
+
+  document
+    .getElementById("btn-logout")
+    .addEventListener("click", async function () {
+      var res = await fetch("/session/logout", { method: "POST" });
+      setStatusBadge(sessBadge, res.status);
+      outSess.textContent = formatResponseText(res, await res.text());
+    });
 })();
