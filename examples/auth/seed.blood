@@ -72,7 +72,7 @@ priv fn seed_demo_users(mut out: Vec<str>, pw_cfg: PasswordConfig)
             item.email,
             "password123",
             item.name,
-            .Some(item.birth_date),
+            .Some(item.birth_date.clone()),
             false,
             false,
             pw_cfg,
