@@ -1,0 +1,89 @@
+/// Server entrypoint for `examples/streaming` on port 3001 with Scalar UI at `/docs`,
+/// OpenAPI at `/openapi.json`, and static demo UI at `/app`.
+namespace streaming_example
+
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) if !v.trim().is_empty() => v.trim(),
+        _ => fallback,
+    }
+}
+
+/// Production CSPRNG session ID generator backed by `std.sys.Random`.
+pub layer SessionIdGenRandom: heme.SessionIdGen needs { std.sys.Random, std.sys.Stdio } {
+    fn next_id() -> str {
+        let raw = try { std.sys.Random.bytes(16u64)? } catch {
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("session random bytes failed (errno=${code})")
+                return "fallback-session-id"
+            },
+        }
+        let out = std.bytes.Bytes.with_capacity(32u64)
+        for b in raw {
+            out.push_hex(b.to_u64(), 2u64, .Lower)
+        }
+        out.into_str_lossy()
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.eprintln("🩸 Starting Heme Streaming & Static Demo API...")
+        let spec = streaming_openapi_json()
+        let static_dir = env_or("HEME_STATIC_DIR", "examples/streaming/public")
+        let port_raw = env_or("PORT", "3001")
+        let port_u64 = try { std.num.parse_u64(port_raw)? } catch {
+            std.Malformed { .. } | std.Overflow => 3001u64,
+        }
+        let port: u16 = if port_u64 > 0u64 && port_u64 <= 65535u64 {
+            port_u64.to_u16()
+        } else {
+            3001u16
+        }
+
+        let docs_opts = heme.DocsOptions {
+            redirect_root: false,
+            scalar: heme.ScalarConfig {
+                title: "Heme — Streaming & Uploads API",
+                theme: .Fastify,
+                layout: .Classic,
+            },
+        }
+        let static_cfg = heme.static.StaticConfig {
+            root_dir: static_dir,
+            url_prefix: "/app",
+        }
+        let session_cfg = heme.SessionConfig {
+            cookie_name: "heme_demo_sid",
+        }
+
+        provide {
+            EventFeedMemory,
+            heme.SessionStoreMemory,
+            SessionIdGenRandom,
+            heme.CurrentSessionMemory,
+            StreamingApiLive,
+            StreamingApi.Http.App,
+            heme.SessionApp(session_cfg),
+            heme.static.StaticFilesApp(static_cfg),
+            heme.DocsApp(spec, docs_opts),
+            heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 1_048_576u64 }),
+            heme.CompressApp(heme.CompressConfig {}),
+            heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+            heme.RequestIdApp,
+        } {
+            let listener = http.listen(port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+
+            std.sys.Stdio.eprintln("🩸 Heme Streaming listening on http://127.0.0.1:${port}")
+            std.sys.Stdio.eprintln("   Static Demo:  http://127.0.0.1:${port}/app")
+            std.sys.Stdio.eprintln("   Scalar Docs:  http://127.0.0.1:${port}/docs")
+            std.sys.Stdio.eprintln("   OpenAPI Spec: http://127.0.0.1:${port}/openapi.json")
+
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        }
+    }
+}

@@ -1,0 +1,245 @@
+/// SSE streaming (`Last-Event-ID`), NDJSON (`ChunkStream`), binary-safe `Multipart` upload,
+/// and `SessionApp` showcase built with `@derive(http.Api)` and OpenAPI 3.1.
+namespace streaming_example
+
+/// A single event item emitted on `/events` (SSE) and `/events.ndjson` (NDJSON).
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct FeedEvent {
+    /// Monotonic event sequence number
+    pub seq: u64
+    /// Event topic name
+    pub topic: str
+    /// Event payload message
+    pub payload: str
+}
+
+/// Request payload for publishing a new event onto the feed.
+@derive(std.Json, Eq, Show, heme.Schema, heme.Validate)
+pub struct PublishEventIn {
+    /// Event topic (2..40 chars)
+    @heme.Schema(example: "deploy")
+    @heme.Validate(non_empty: true, min_len: 2, max_len: 40)
+    pub topic: str
+    /// Event payload (1..200 chars)
+    @heme.Schema(example: "ready")
+    @heme.Validate(non_empty: true, min_len: 1, max_len: 200)
+    pub payload: str
+}
+
+/// Summary of an uploaded multipart file + metadata field.
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct UploadOut {
+    pub title: str
+    pub filename: str
+    pub content_type: str
+    pub size: u64
+}
+
+/// Request payload for logging in / binding a nickname to the server-side session.
+@derive(std.Json, Eq, Show, heme.Schema, heme.Validate)
+pub struct SessionLoginIn {
+    /// Display nickname (2..40 chars)
+    @heme.Schema(example: "alice")
+    @heme.Validate(non_empty: true, min_len: 2, max_len: 40)
+    pub nickname: str
+}
+
+/// Current server-side session snapshot.
+@derive(std.Json, Eq, Show, heme.Schema)
+pub struct SessionStatusOut {
+    pub visits: u64
+    pub nickname: str
+}
+
+/// Event feed service provided via Blood `needs` / `provide`.
+pub service EventFeed {
+    fn since(last_id: u64) -> Vec<FeedEvent>
+    fn publish(topic: str, payload: str) -> FeedEvent
+}
+
+priv struct FeedStoreData {
+    priv next_seq: u64
+    priv events: Vec<FeedEvent>
+}
+
+priv fn seed_feed() -> FeedStoreData {
+    FeedStoreData {
+        next_seq: 3u64,
+        events: [
+            FeedEvent { seq: 1u64, topic: "deploy", payload: "started" },
+            FeedEvent { seq: 2u64, topic: "deploy", payload: "warming" },
+            FeedEvent { seq: 3u64, topic: "deploy", payload: "ready" },
+        ],
+    }
+}
+
+/// Thread-safe in-memory [[EventFeed]] layer.
+pub layer EventFeedMemory: EventFeed {
+    let store: std.sync.Shared<std.sync.Mutex<FeedStoreData>> =
+        std.sync.Shared.new_mutex<FeedStoreData>(seed_feed())
+
+    fn since(last_id: u64) -> Vec<FeedEvent> {
+        std.sync.Shared.with_mutex(store, { s =>
+            let out: Vec<FeedEvent> = []
+            for ev in s.events {
+                if ev.seq > last_id {
+                    out.push(ev.clone())
+                }
+            }
+            out
+        })
+    }
+
+    fn publish(topic: str, payload: str) -> FeedEvent {
+        std.sync.Shared.with_mutex(store, { mut s =>
+            s.next_seq += 1u64
+            let created = FeedEvent {
+                seq: s.next_seq,
+                topic: topic.clone(),
+                payload: payload.clone(),
+            }
+            s.events.push(created.clone())
+            created
+        })
+    }
+}
+
+/// Declarative Streaming, Upload & Session HTTP API.
+@derive(http.Api)
+@http.Api(description: "SSE streaming (Last-Event-ID), NDJSON ChunkStream, Multipart upload, and Session API.")
+pub service StreamingApi {
+    /// Subscribe to Server-Sent Events stream (supports Last-Event-ID resume)
+    @http.get(path: "/events", status: 200, public: true)
+    @http.headers(last_event_id_hdr: "Last-Event-ID")
+    fn stream_sse(last_event_id_hdr: Option<str>) -> () fails { http.Answered }
+
+    /// Publish a new event into the feed
+    @http.post(path: "/events", status: 201, public: true)
+    @http.body(input)
+    fn publish_event(input: PublishEventIn) -> FeedEvent fails { http.Answered }
+
+    /// Stream events as newline-delimited JSON (application/x-ndjson)
+    @http.get(path: "/events.ndjson", status: 200, public: true)
+    fn stream_ndjson() -> () fails { http.Answered }
+
+    /// Upload a file + title field using multipart/form-data
+    @http.post(path: "/upload", status: 200, public: true)
+    @http.headers(content_type: "Content-Type")
+    @http.raw_body(body)
+    fn upload_file(content_type: str, body: [u8]) -> UploadOut fails { http.Answered }
+
+    /// Inspect and increment server-side session visit counter
+    @http.get(path: "/session", public: true)
+    fn get_session() -> SessionStatusOut
+
+    /// Bind a nickname to the session and rotate the session ID
+    @http.post(path: "/session/login", public: true)
+    @http.body(input)
+    fn login_session(input: SessionLoginIn) -> SessionStatusOut fails { http.Answered }
+
+    /// Destroy the current server-side session and expire its cookie
+    @http.post(path: "/session/logout", public: true)
+    fn logout_session() -> SessionStatusOut
+}
+
+/// Live handler layer implementing [[StreamingApi]].
+pub layer StreamingApiLive: StreamingApi needs { EventFeed, heme.CurrentSession } {
+    fn stream_sse(last_event_id_hdr: Option<str>) -> () fails { http.Answered } {
+        let last_id: u64 = match last_event_id_hdr {
+            .Some(raw) => (try std.num.parse_u64(raw.trim())).ok() ?? 0u64,
+            .None => 0u64,
+        }
+        let stream = heme.SseStream.new().retry(1500u64)
+        for ev in EventFeed.since(last_id) {
+            stream.push_json_with_id("${ev.seq}", ev.topic, ev)
+        }
+        fail http.Answered { answer: stream.to_response() }
+    }
+
+    fn publish_event(input: PublishEventIn) -> FeedEvent fails { http.Answered } {
+        heme.validate_or_422(input)?
+        EventFeed.publish(input.topic.trim(), input.payload.trim())
+    }
+
+    fn stream_ndjson() -> () fails { http.Answered } {
+        let out = heme.ChunkStream.ndjson()
+        for ev in EventFeed.since(0u64) {
+            out.write_json_line(ev)
+        }
+        fail http.Answered { answer: out.to_response() }
+    }
+
+    fn upload_file(content_type: str, body: [u8]) -> UploadOut fails { http.Answered } {
+        let form = heme.Multipart.parse(content_type, body)?
+        let title = form.require_field("title")?
+        match form.file("file") {
+            .Some(f) => UploadOut {
+                title,
+                filename: f.filename.clone() ?? "unnamed",
+                content_type: f.content_type.clone(),
+                size: f.raw_bytes().len(),
+            },
+            .None => UploadOut {
+                title,
+                filename: "",
+                content_type: "",
+                size: 0u64,
+            },
+        }
+    }
+
+    fn get_session() -> SessionStatusOut {
+        let visits_raw = heme.CurrentSession.get_value("visits") ?? "0"
+        let visits = ((try std.num.parse_u64(visits_raw)).ok() ?? 0u64) + 1u64
+        heme.CurrentSession.set_value("visits", "${visits}")
+        let nickname = heme.CurrentSession.get_value("nickname") ?? "guest"
+        SessionStatusOut { visits, nickname }
+    }
+
+    fn login_session(input: SessionLoginIn) -> SessionStatusOut fails { http.Answered } {
+        heme.validate_or_422(input)?
+        let nick = input.nickname.trim()
+        let visits_raw = heme.CurrentSession.get_value("visits") ?? "0"
+        let visits = (try std.num.parse_u64(visits_raw)).ok() ?? 0u64
+        heme.CurrentSession.set_value("nickname", nick)
+        heme.CurrentSession.set_value("visits", "${visits}")
+        heme.CurrentSession.rotate()
+        SessionStatusOut { visits, nickname: nick }
+    }
+
+    fn logout_session() -> SessionStatusOut {
+        heme.CurrentSession.destroy()
+        SessionStatusOut { visits: 0u64, nickname: "guest" }
+    }
+}
+
+/// Generates the OpenAPI 3.1.0 specification JSON for [[StreamingApi]].
+pub fn streaming_openapi_json() -> str {
+    let reg = heme.SchemaRegistry.new()
+    reg.add<FeedEvent>()
+    reg.add<PublishEventIn>()
+    reg.add<UploadOut>()
+    reg.add<SessionLoginIn>()
+    reg.add<SessionStatusOut>()
+
+    let docs: Vec<heme.OperationDoc> = [
+        heme.OperationDoc {
+            operation: "stream_sse",
+            summary: "Subscribe to SSE event stream",
+            description: "Streams Server-Sent Events and honors Last-Event-ID for resume.",
+            sse: true,
+        },
+        heme.OperationDoc {
+            operation: "stream_ndjson",
+            summary: "Stream events as NDJSON",
+            description: "Streams FeedEvent lines formatted as application/x-ndjson.",
+        },
+    ]
+
+    let cfg = heme.OpenApiConfig {
+        title: "Heme — Streaming, Upload & Session API",
+        version: "0.1.0",
+        description: "SSE (Last-Event-ID), NDJSON ChunkStream, binary-safe Multipart uploads, Sessions, and StaticFilesApp.",
+    }
+    heme.generate_openapi(StreamingApi.Http.contract(), cfg, reg, docs)
+}

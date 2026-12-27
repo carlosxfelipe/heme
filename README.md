@@ -59,7 +59,8 @@ heme/
 │   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)
 └── examples/
     ├── todos/                   # Todo List CRUD example (`heme_todos`, port 3000)
-    └── auth/                    # JWT, Argon2id, OTP reset, seed CLI & Admin RBAC example (`heme_auth`, port 8000)
+    ├── auth/                    # JWT, Argon2id, OTP reset, seed CLI & Admin RBAC example (`heme_auth`, port 8000)
+    └── streaming/               # SSE, NDJSON ChunkStream, Multipart upload, SessionApp & StaticFilesApp demo (`heme_streaming`, port 3001)
 ```
 
 ## Run the Examples
@@ -91,6 +92,18 @@ Then open:
 - Scalar UI: `http://127.0.0.1:8000/api/v1/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:8000/api/v1/openapi.json`
 
+### Streaming, Uploads & Sessions API (`examples/streaming`)
+
+```sh
+cd heme
+blood run streaming_example.main
+```
+
+Then open:
+- Static Demo UI: `http://127.0.0.1:3001/app`
+- Scalar UI: `http://127.0.0.1:3001/docs`
+- OpenAPI 3.1 JSON: `http://127.0.0.1:3001/openapi.json`
+
 > **Pre-alpha notice:** Blood `0.0.25` (`std.crypto` and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
 
 ## Check, Lint, Test & Build
@@ -106,6 +119,7 @@ blood test --asan --skip-tag fuzz
 blood test --engine vm --tag fuzz --fuzz 40
 blood build todos_example.main -o ./heme-todos
 blood build auth_example.main -o ./heme-auth
+blood build streaming_example.main -o ./heme-streaming
 ```
 
 ## Benchmarks (Heme vs. Golang)

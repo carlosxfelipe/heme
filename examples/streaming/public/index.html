@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Heme — Streaming, Multipart &amp; Session Demo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+    code, pre { background: #f4f4f6; padding: 0.2rem 0.4rem; border-radius: 4px; }
+    pre { padding: 0.8rem; overflow-x: auto; }
+    section { border: 1px solid #e2e2e8; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+    button { cursor: pointer; padding: 0.4rem 0.8rem; }
+  </style>
+</head>
+<body>
+  <h1>Heme — Streaming, Multipart &amp; Session Demo</h1>
+  <p>Served via <code>heme_static.StaticFilesApp</code>. Interactive API docs: <a href="/docs">/docs</a> · <a href="/openapi.json">/openapi.json</a></p>
+
+  <section>
+    <h2>1. SSE Stream (<code>GET /events</code>) &amp; NDJSON (<code>GET /events.ndjson</code>)</h2>
+    <button id="btn-sse">Fetch SSE</button>
+    <button id="btn-ndjson">Fetch NDJSON</button>
+    <pre id="stream-out">Click a button above...</pre>
+  </section>
+
+  <section>
+    <h2>2. Multipart Upload (<code>POST /upload</code>)</h2>
+    <form id="upload-form">
+      <input name="title" placeholder="Title" value="Report" required />
+      <input name="file" type="file" />
+      <button type="submit">Upload</button>
+    </form>
+    <pre id="upload-out"></pre>
+  </section>
+
+  <section>
+    <h2>3. Server-Side Session (<code>/session</code>)</h2>
+    <button id="btn-sess">GET /session</button>
+    <button id="btn-login">POST /session/login (alice)</button>
+    <button id="btn-logout">POST /session/logout</button>
+    <pre id="sess-out"></pre>
+  </section>
+
+  <script>
+    const outStream = document.getElementById("stream-out");
+    document.getElementById("btn-sse").onclick = async () => {
+      const res = await fetch("/events", { headers: { "Last-Event-ID": "1" } });
+      outStream.textContent = await res.text();
+    };
+    document.getElementById("btn-ndjson").onclick = async () => {
+      const res = await fetch("/events.ndjson");
+      outStream.textContent = await res.text();
+    };
+    document.getElementById("upload-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const res = await fetch("/upload", { method: "POST", body: fd });
+      document.getElementById("upload-out").textContent = await res.text();
+    };
+    const outSess = document.getElementById("sess-out");
+    document.getElementById("btn-sess").onclick = async () => {
+      outSess.textContent = await (await fetch("/session")).text();
+    };
+    document.getElementById("btn-login").onclick = async () => {
+      outSess.textContent = await (await fetch("/session/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname: "alice" })
+      })).text();
+    };
+    document.getElementById("btn-logout").onclick = async () => {
+      outSess.textContent = await (await fetch("/session/logout", { method: "POST" })).text();
+    };
+  </script>
+</body>
+</html>
