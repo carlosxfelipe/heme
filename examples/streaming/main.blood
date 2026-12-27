@@ -67,6 +67,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
             heme.SessionApp(session_cfg),
             heme.static.StaticFilesApp(static_cfg),
             heme.DocsApp(spec, docs_opts),
+            RootRedirectApp("/app"),
             heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 1_048_576u64 }),
             heme.CompressApp(heme.CompressConfig {}),
             heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
@@ -79,7 +80,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
             defer signals.close() ?? ()
 
             std.sys.Stdio.eprintln("🩸 Heme Streaming listening on http://127.0.0.1:${port}")
-            std.sys.Stdio.eprintln("   Static Demo:  http://127.0.0.1:${port}/app")
+            std.sys.Stdio.eprintln("   Static Demo:  http://127.0.0.1:${port}/ (redirects to /app)")
             std.sys.Stdio.eprintln("   Scalar Docs:  http://127.0.0.1:${port}/docs")
             std.sys.Stdio.eprintln("   OpenAPI Spec: http://127.0.0.1:${port}/openapi.json")
 

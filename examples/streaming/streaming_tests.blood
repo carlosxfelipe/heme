@@ -85,12 +85,17 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
         heme.SessionApp(heme.SessionConfig { cookie_name: "demo_sid" }),
         heme.static.StaticFilesApp(static_cfg),
         heme.DocsApp(spec, docs_opts),
+        RootRedirectApp("/app"),
         heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
     } {
         (try std.sys.Fs.make_dir_all("/srv/public"))?
         (try std.sys.Fs.write("/srv/public/index.html", std.bytes.of_str("<h1>Streaming UI</h1>")))?
 
-        // Static UI + ETag 304 + traversal block
+        // Root redirect + Static UI + traversal block
+        let root_redir = http.call(.Get, "/")
+        assert root_redir.status == 302u16
+        assert root_redir.header("Location") == .Some("/app")
+
         let page = http.call(.Get, "/app")
         assert page.status == 200u16
         assert page.content_type == "text/html; charset=utf-8"

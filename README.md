@@ -100,7 +100,7 @@ blood run streaming_example.main
 ```
 
 Then open:
-- Static Demo UI: `http://127.0.0.1:3001/app`
+- Static Demo UI: `http://127.0.0.1:3001/` (redirects to `/app`)
 - Scalar UI: `http://127.0.0.1:3001/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:3001/openapi.json`
 
