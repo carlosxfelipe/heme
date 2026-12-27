@@ -17,9 +17,9 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/openapi.blood` | OpenAPI 3.1.0 generator (`ApiContract`, `auto_bearer_auth`, `Form`, auto `422` `ValidationError`, `SchemaRegistry`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, UX options, SRI, CSP (`connect_src`), and security headers |
 | `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + BLAKE3 `ETag`/`304`, `cors_config`) |
-| `src/middleware.blood` | `SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `bearer_token` |
+| `src/middleware.blood` | `SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `RateLimiter`, `ProcessTimeApp`, `AccessLogApp`, `bearer_token` |
 | `src/middleware_extra.blood` | `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp` (BLAKE3), `CompressApp` (gzip), `CsrfApp`, `HmacAuthApp`, `compute_etag`, `etag_matches` |
-| `src/*_tests.blood` | Unit, loopback, `pkg/verify` property, and Blood VM `@tag("fuzz")` tests |
+| `src/*_tests.blood` | Unit, loopback, `pkg/verify` property & stateful conformance/liveness/mutation, and Blood VM `@tag("fuzz")` tests |
 | `scripts/verify.sh` | Full verification gate (`check`, `lint`, `test`, `--release --guard`, `--asan`, `--engine vm --tag fuzz`) |
 | `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `main.blood`, tests) |
 | `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API, `seed_main.blood`, tests) |

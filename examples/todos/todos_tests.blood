@@ -101,3 +101,35 @@ test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around
         assert err_json.contains("Title must be at least 3 characters")
     }
 }
+
+test "Todos production middleware stack enforces BodyLimit, Compress, SecurityHeaders, and RequestId" {
+    let spec = todos_openapi_json()
+    let opts = heme.DocsOptions {}
+
+    provide {
+        TodosInMemory,
+        TodosApi.Http.App,
+        heme.DocsApp(spec, opts),
+        heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 64u64 }),
+        heme.CompressApp(heme.CompressConfig { min_bytes: 64u64, level: 6u8 }),
+        heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
+        heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+        heme.RequestIdApp,
+    } {
+        let gz_spec = http.call(.Get, "/openapi.json", "Accept-Encoding: gzip\r\n")
+        assert gz_spec.status == 200u16
+        assert gz_spec.header("Content-Encoding") == .Some("gzip")
+        assert gz_spec.header("X-Request-Id") == .Some("req-1")
+        assert gz_spec.header("X-Content-Type-Options") == .Some("nosniff")
+
+        let too_big = http.call(
+            .Post,
+            "/todos",
+            "Content-Type: application/json\r\n",
+            "{\"title\":\"${"x".repeat(80u64)}\"}",
+        )
+        assert too_big.status == 413u16
+        assert too_big.header("X-Request-Id") == .Some("req-2")
+        assert too_big.header("X-Frame-Options") == .Some("DENY")
+    }
+}

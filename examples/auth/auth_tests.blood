@@ -155,6 +155,9 @@ test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
+            heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 65_536u64 }),
+            heme.CompressApp(heme.CompressConfig { min_bytes: 128u64, level: 6u8 }),
+            heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
         } {
@@ -178,6 +181,11 @@ test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request
             assert spec_text.contains("\"bearerFormat\":\"JWT\"")
             assert spec_text.contains("\"/api/v1/auth/me\"")
             assert spec_text.contains("\"/api/v1/admin/users/{user_id}\"")
+
+            let gz_spec = http.call(.Get, "/api/v1/openapi.json", "Accept-Encoding: gzip\r\n")
+            assert gz_spec.status == 200u16
+            assert gz_spec.header("Content-Encoding") == .Some("gzip")
+            assert gz_spec.header("X-Request-Id") == .Some("req-3")
 
             let docs_resp = http.call(.Get, "/api/v1/docs")
             assert docs_resp.status == 200u16

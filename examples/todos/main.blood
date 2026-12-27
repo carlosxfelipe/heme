@@ -13,7 +13,16 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
             },
         }
 
-        provide { TodosInMemory, TodosApi.Http.App, heme.DocsApp(spec, docs_opts) } {
+        provide {
+            TodosInMemory,
+            TodosApi.Http.App,
+            heme.DocsApp(spec, docs_opts),
+            heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 65_536u64 }),
+            heme.CompressApp(heme.CompressConfig {}),
+            heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+            heme.RequestIdApp,
+        } {
             let port: u16 = 3000u16
             let listener = http.listen(port)?
             defer { std.sys.Net.close(move listener) ?? () }

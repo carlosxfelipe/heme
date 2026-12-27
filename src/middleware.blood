@@ -172,21 +172,72 @@ pub struct RateLimitConfig {
     pub path_prefix: str = ""
 }
 
+/// Result of evaluating a single rate-limit check in [[RateLimiter]].
+@derive(Copy, Eq, Show)
+pub struct RateDecision {
+    pub allowed: bool
+    pub remaining: u64
+    pub reset_at: u64
+    pub retry_after: u64
+}
+
 @derive(Copy)
 priv struct RateBucket {
     pub window_start: u64
     pub count: u64
 }
 
-priv struct RateLimitState {
-    pub buckets: Map<str, RateBucket>
+/// Stateful in-memory fixed-window rate limiter backing [[RateLimitApp]].
+pub struct RateLimiter {
+    priv config: RateLimitConfig
+    priv buckets: Map<str, RateBucket>
 }
 
-priv fn new_rate_limit_state() -> std.sync.Shared<std.sync.Mutex<RateLimitState>> {
-    std.sync.Shared.new_mutex<RateLimitState>(RateLimitState { buckets: Map.new() })
+/// Creates a new [[RateLimiter]] with `config`.
+pub fn RateLimiter.new(config: RateLimitConfig) -> RateLimiter {
+    RateLimiter { config: config.clone(), buckets: Map.new() }
 }
 
-priv fn release_rate_limit_state(move s: std.sync.Shared<std.sync.Mutex<RateLimitState>>) {
+/// Evaluates and updates the fixed-window bucket for `key` at `now_secs`.
+pub fn RateLimiter.check(mut rl: RateLimiter, key: str, now_secs: u64) -> RateDecision {
+    let window = if rl.config.window_secs == 0u64 { 1u64 } else { rl.config.window_secs }
+    let window_start = (now_secs / window) * window
+    let reset_at = window_start + window
+    let retry_after = reset_at - now_secs
+
+    if rl.buckets.len() >= 256u64 {
+        prune_stale_buckets(mut rl.buckets, window_start)
+    }
+    let current: RateBucket = match rl.buckets.lookup(key) {
+        .Some(b) if b.window_start == window_start => b,
+        _ => RateBucket { window_start, count: 0u64 },
+    }
+    if current.count >= rl.config.max_requests {
+        return RateDecision { allowed: false, remaining: 0u64, reset_at, retry_after }
+    }
+    let next_count = current.count + 1u64
+    rl.buckets.insert(key.clone(), RateBucket { window_start, count: next_count })
+    let remaining = if rl.config.max_requests > next_count {
+        rl.config.max_requests - next_count
+    } else {
+        0u64
+    }
+    RateDecision { allowed: true, remaining, reset_at, retry_after }
+}
+
+/// Returns `(window_start, count)` for `key` if a bucket exists.
+pub fn RateLimiter.bucket_info(rl: RateLimiter, key: str) -> Option<(u64, u64)> {
+    match rl.buckets.lookup(key) {
+        .Some(b) => .Some((b.window_start, b.count)),
+        .None => .None,
+    }
+}
+
+priv fn new_rate_limiter_box(config: RateLimitConfig) -> std.sync.Shared<std.sync.Mutex<RateLimiter>> {
+    std.sync.Shared.new_mutex<RateLimiter>(RateLimiter.new(config))
+}
+
+priv fn release_rate_limiter_box(move s: std.sync.Shared<std.sync.Mutex<RateLimiter>>) {
     std.sync.Shared.release_mutex(move s)
 }
 
@@ -237,8 +288,8 @@ priv fn prune_stale_buckets(mut buckets: Map<str, RateBucket>, current_window: u
 
 /// Middleware layer enforcing in-memory fixed-window rate limits per client key.
 pub layer RateLimitApp(config: RateLimitConfig): http.App needs { http.App, RateLimitClock } {
-    let state: std.sync.Shared<std.sync.Mutex<RateLimitState>> = new_rate_limit_state()
-    defer release_rate_limit_state(move state)
+    let state: std.sync.Shared<std.sync.Mutex<RateLimiter>> = new_rate_limiter_box(config)
+    defer release_rate_limiter_box(move state)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
@@ -249,48 +300,23 @@ pub layer RateLimitApp(config: RateLimitConfig): http.App needs { http.App, Rate
             return http.App.handle(mut req)
         }
 
-        let window = if config.window_secs == 0u64 { 1u64 } else { config.window_secs }
         let now = RateLimitClock.now_secs()
-        let window_start = (now / window) * window
-        let reset_at = window_start + window
-        let retry_after = reset_at - now
         let key = resolve_rate_limit_key(req, config.key_header)
+        let decision = std.sync.Shared.with_mutex(state, { mut rl => rl.check(key, now) })
 
-        let (allowed, remaining) = std.sync.Shared.with_mutex(state, { mut s =>
-            if s.buckets.len() >= 256u64 {
-                prune_stale_buckets(mut s.buckets, window_start)
-            }
-            let current: RateBucket = match s.buckets.lookup(key) {
-                .Some(b) if b.window_start == window_start => b,
-                _ => RateBucket { window_start, count: 0u64 },
-            }
-            if current.count >= config.max_requests {
-                (false, 0u64)
-            } else {
-                let next_count = current.count + 1u64
-                s.buckets.insert(key.clone(), RateBucket { window_start, count: next_count })
-                let rem = if config.max_requests > next_count {
-                    config.max_requests - next_count
-                } else {
-                    0u64
-                }
-                (true, rem)
-            }
-        })
-
-        if !allowed {
+        if !decision.allowed {
             return HttpException { status_code: 429u16, detail: "Too Many Requests" }
-                .with_header("Retry-After", "${retry_after}")
+                .with_header("Retry-After", "${decision.retry_after}")
                 .with_header("X-RateLimit-Limit", "${config.max_requests}")
                 .with_header("X-RateLimit-Remaining", "0")
-                .with_header("X-RateLimit-Reset", "${reset_at}")
+                .with_header("X-RateLimit-Reset", "${decision.reset_at}")
                 .to_response()
         }
 
         let resp = http.App.handle(mut req)
         resp.with_header("X-RateLimit-Limit", "${config.max_requests}")
-            .with_header("X-RateLimit-Remaining", "${remaining}")
-            .with_header("X-RateLimit-Reset", "${reset_at}")
+            .with_header("X-RateLimit-Remaining", "${decision.remaining}")
+            .with_header("X-RateLimit-Reset", "${decision.reset_at}")
     }
 }
 

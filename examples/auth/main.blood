@@ -65,6 +65,9 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
+            heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 65_536u64 }),
+            heme.CompressApp(heme.CompressConfig {}),
+            heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
         } {

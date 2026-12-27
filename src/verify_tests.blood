@@ -124,3 +124,321 @@ test "fuzz HMAC sign and verify never trap on arbitrary ASCII" (seed: u64, mut t
     let _ = verify_hmac_sha256_hex(secret, std.bytes.of_str(payload), sig)
     assert computed.len() == 64u64
 }
+
+// ── Stateful pkg/verify RateLimiter Model, Liveness, Mutations, & Conformance ───────────────
+
+@derive(Eq, Hash, Copy, Show)
+priv enum RlBug { None, OffByOneLimit, NoWindowReset, SharedClientBucket }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum RlAct { Req0, Req1, Tick }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum RlPred { C0Blocked, C0Admitted }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum RlLaw { TickFair, Req0Fair }
+
+@derive(Eq, Hash, Copy, Show)
+priv struct RlState {
+    pub t: u8
+    pub c0_start: u8
+    pub c0_cnt: u8
+    pub c1_start: u8
+    pub c1_cnt: u8
+    pub last_allowed: bool
+    pub last_rem: u8
+    pub last_client: u8
+}
+
+@derive(Copy)
+priv struct RlModel {
+    pub bug: RlBug
+}
+
+priv const RL_MAX_REQ: u8 = 2u8
+priv const RL_WINDOW: u8 = 2u8
+priv const RL_MAX_T: u8 = 5u8
+
+priv fn rl_apply_req(m: RlModel, s: RlState, client: u8) -> RlState {
+    let n = s
+    let is_c0 = client == 0u8 || m.bug == .SharedClientBucket
+    let win_start = (s.t / RL_WINDOW) * RL_WINDOW
+    let prev_start = if is_c0 { s.c0_start } else { s.c1_start }
+    let prev_cnt = if is_c0 { s.c0_cnt } else { s.c1_cnt }
+    let active = if m.bug == .NoWindowReset {
+        prev_cnt > 0u8
+    } else {
+        prev_cnt > 0u8 && prev_start == win_start
+    }
+    let eff_start = if active { prev_start } else { win_start }
+    let eff_cnt = if active { prev_cnt } else { 0u8 }
+    let limit = if m.bug == .OffByOneLimit { RL_MAX_REQ + 1u8 } else { RL_MAX_REQ }
+    n.last_client = client
+    if eff_cnt >= limit {
+        n.last_allowed = false
+        n.last_rem = 0u8
+        if is_c0 {
+            n.c0_start = eff_start
+            n.c0_cnt = eff_cnt
+        } else {
+            n.c1_start = eff_start
+            n.c1_cnt = eff_cnt
+        }
+    } else {
+        let next_cnt = eff_cnt + 1u8
+        n.last_allowed = true
+        n.last_rem = if RL_MAX_REQ >= next_cnt { RL_MAX_REQ - next_cnt } else { 0u8 }
+        if is_c0 {
+            n.c0_start = eff_start
+            n.c0_cnt = next_cnt
+        } else {
+            n.c1_start = eff_start
+            n.c1_cnt = next_cnt
+        }
+    }
+    n
+}
+
+priv fn rl_step(m: RlModel, s: RlState, a: RlAct) -> Option<RlState> {
+    match a {
+        .Req0 => .Some(rl_apply_req(m, s, 0u8)),
+        .Req1 => .Some(rl_apply_req(m, s, 1u8)),
+        .Tick => {
+            if s.t >= RL_MAX_T {
+                .None
+            } else {
+                .Some(RlState { t: s.t + 1u8, last_client: 2u8, ..s })
+            }
+        },
+    }
+}
+
+impl verify.Model<RlState, RlAct> for RlModel {
+    fn init(_m: Self, mut out: Vec<RlState>) {
+        out.push(RlState {
+            t: 0u8,
+            c0_start: 0u8,
+            c0_cnt: 0u8,
+            c1_start: 0u8,
+            c1_cnt: 0u8,
+            last_allowed: true,
+            last_rem: RL_MAX_REQ,
+            last_client: 2u8,
+        })
+    }
+
+    fn actions(m: Self, s: RlState, mut out: Vec<RlAct>) {
+        let all: [RlAct; 3] = [.Req0, .Req1, .Tick]
+        for i in 0u64..3u64 {
+            if rl_step(m, s, all[i]).is_some() {
+                out.push(all[i])
+            }
+        }
+    }
+
+    fn step(m: Self, s: RlState, a: RlAct) -> Option<RlState> { rl_step(m, s, a) }
+
+    fn check(_m: Self, s: RlState, mut broken: Vec<verify.FailureId>) {
+        if s.c0_cnt > RL_MAX_REQ || s.c1_cnt > RL_MAX_REQ {
+            broken.push(verify.FailureId.invariant("rate_limit", .Custom("exceeded-max-requests")))
+        }
+        if s.last_client == 0u8 && s.last_allowed && s.c0_cnt == 0u8 {
+            broken.push(verify.FailureId.invariant("rate_limit", .Custom("admitted-without-increment")))
+        }
+        if s.last_client == 0u8 && s.last_allowed && s.c0_cnt > 0u8 && s.c0_cnt <= RL_MAX_REQ && s.last_rem != RL_MAX_REQ - s.c0_cnt {
+            broken.push(verify.FailureId.invariant("rate_limit", .Custom("wrong-remaining-header")))
+        }
+        if s.last_client == 1u8 && s.c0_cnt == 0u8 && !s.last_allowed && s.c1_cnt == 0u8 {
+            broken.push(verify.FailureId.invariant("rate_limit", .Custom("cross-client-leak")))
+        }
+        if s.t >= RL_WINDOW && s.c0_start == 0u8 && s.last_client == 0u8 && !s.last_allowed {
+            broken.push(verify.FailureId.invariant("rate_limit", .Custom("window-failed-to-reset")))
+        }
+        if s.last_client == 1u8 && s.c1_cnt == 0u8 {
+            broken.push(verify.FailureId.invariant("rate_limit", .Custom("client-isolation-broken")))
+        }
+    }
+}
+
+impl verify.Named<RlAct> for RlModel {
+    fn action_name(_m: Self, a: RlAct) -> str {
+        match a {
+            .Req0 => "Req0",
+            .Req1 => "Req1",
+            .Tick => "Tick",
+        }
+    }
+}
+
+@derive(Copy)
+priv struct RlLiveModel {}
+
+impl verify.Model<RlState, RlAct> for RlLiveModel {
+    fn init(_m: Self, mut out: Vec<RlState>) {
+        out.push(RlState {
+            t: 0u8,
+            c0_start: 0u8,
+            c0_cnt: 0u8,
+            c1_start: 0u8,
+            c1_cnt: 0u8,
+            last_allowed: true,
+            last_rem: RL_MAX_REQ,
+            last_client: 2u8,
+        })
+    }
+
+    fn actions(_m: Self, _s: RlState, mut out: Vec<RlAct>) {
+        out.push(.Req0)
+        out.push(.Tick)
+    }
+
+    fn step(_m: Self, s: RlState, a: RlAct) -> Option<RlState> {
+        match a {
+            .Req0 => .Some(rl_apply_req(RlModel { bug: .None }, s, 0u8)),
+            .Req1 => .None,
+            .Tick => {
+                if s.t + 1u8 < RL_WINDOW {
+                    .Some(RlState { t: s.t + 1u8, ..s })
+                } else {
+                    .Some(RlState { t: 0u8, c0_start: 0u8, c0_cnt: 0u8, ..s })
+                }
+            },
+        }
+    }
+
+    fn check(_m: Self, s: RlState, mut broken: Vec<verify.FailureId>) {
+        if s.c0_cnt > RL_MAX_REQ {
+            broken.push(verify.FailureId.invariant("rate_limit_live", .Custom("exceeded-max-requests")))
+        }
+    }
+}
+
+impl verify.Temporal<RlState, RlAct, RlPred, RlLaw> for RlLiveModel {
+    fn holds(_m: Self, p: RlPred, s: RlState) -> bool {
+        match p {
+            .C0Blocked => s.last_client == 0u8 && !s.last_allowed,
+            .C0Admitted => s.last_client == 0u8 && s.last_allowed,
+        }
+    }
+
+    fn law(_m: Self, a: RlAct) -> Option<RlLaw> {
+        match a {
+            .Tick => .Some(.TickFair),
+            .Req0 => .Some(.Req0Fair),
+            .Req1 => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, law: RlLaw) -> u8 {
+        match law {
+            .TickFair => 0u8,
+            .Req0Fair => 1u8,
+        }
+    }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<RlPred>>, mut fair: Vec<verify.Fairness<RlLaw>>) {
+        props.push(.LeadsTo { trigger: .C0Blocked, response: .C0Admitted })
+        fair.push(.Weak { law: .TickFair })
+        fair.push(.Weak { law: .Req0Fair })
+    }
+}
+
+priv struct RlSut {
+    pub limiter: RateLimiter
+    pub t: u8
+    pub last_allowed: bool
+    pub last_rem: u8
+    pub last_client: u8
+}
+
+priv fn rl_sut_observe_req(mut sut: RlSut, client: u8) {
+    let key = if client == 0u8 { "alice" } else { "bob" }
+    let decision = sut.limiter.check(key, sut.t.to_u64())
+    sut.last_client = client
+    sut.last_allowed = decision.allowed
+    sut.last_rem = decision.remaining.to_u8()
+}
+
+impl verify.Sut<RlState, RlAct> for RlSut {
+    fn reset(mut sut: Self) {
+        sut.limiter = RateLimiter.new(RateLimitConfig { max_requests: 2u64, window_secs: 2u64 })
+        sut.t = 0u8
+        sut.last_allowed = true
+        sut.last_rem = RL_MAX_REQ
+        sut.last_client = 2u8
+    }
+
+    fn apply(mut sut: Self, a: RlAct) fails { verify.Refused } {
+        match a {
+            .Req0 => rl_sut_observe_req(mut sut, 0u8),
+            .Req1 => rl_sut_observe_req(mut sut, 1u8),
+            .Tick => {
+                if sut.t >= RL_MAX_T {
+                    fail verify.Refused {}
+                }
+                sut.t += 1u8
+                sut.last_client = 2u8
+            },
+        }
+    }
+
+    fn observe(sut: Self) -> RlState {
+        let (c0_start, c0_cnt) = match sut.limiter.bucket_info("alice") {
+            .Some(pair) => (pair.0.to_u8(), pair.1.to_u8()),
+            .None => (0u8, 0u8),
+        }
+        let (c1_start, c1_cnt) = match sut.limiter.bucket_info("bob") {
+            .Some(pair) => (pair.0.to_u8(), pair.1.to_u8()),
+            .None => (0u8, 0u8),
+        }
+        RlState {
+            t: sut.t,
+            c0_start,
+            c0_cnt,
+            c1_start,
+            c1_cnt,
+            last_allowed: sut.last_allowed,
+            last_rem: sut.last_rem,
+            last_client: sut.last_client,
+        }
+    }
+}
+
+priv fn rl_explore(bug: RlBug) -> verify.Proof<RlAct> {
+    verify.spec<RlModel, RlState, RlAct>(RlModel { bug })
+        .try_explore(.{ name: "heme_rate_limit", max_states: .Some(50_000u64) })
+        .verdict
+}
+
+test "formal proof: RateLimiter safety invariants hold across every interleaving" {
+    rl_explore(.None).assert_proved()
+}
+
+test "formal proof: RateLimiter mutations are all caught" {
+    verify.assert_all_break([
+        verify.breaks("off-by-one limit", rl_explore(.OffByOneLimit), .{}),
+        verify.breaks("no window reset", rl_explore(.NoWindowReset), .{}),
+        verify.breaks("shared client bucket", rl_explore(.SharedClientBucket), .{}),
+    ])
+}
+
+test "formal proof: RateLimiter liveness proves blocked client is eventually admitted" {
+    let sp = verify.spec<RlLiveModel, RlState, RlAct>(RlLiveModel {})
+    let g = sp.explore(.{ name: "heme_rl_live", max_states: .Some(10_000u64) })
+    sp.liveness(g, .{ name: "heme_rl_eventually_admitted" })
+}
+
+test "formal conformance: real RateLimiter matches verified model across all states" {
+    let cfg = RateLimitConfig { max_requests: 2u64, window_secs: 2u64 }
+    let sp = verify.spec<RlModel, RlState, RlAct>(RlModel { bug: .None })
+    let g = sp.explore(.{ name: "heme_rl_conform", max_states: .Some(10_000u64) })
+    let sut = RlSut {
+        limiter: RateLimiter.new(cfg),
+        t: 0u8,
+        last_allowed: true,
+        last_rem: RL_MAX_REQ,
+        last_client: 2u8,
+    }
+    sp.conform(g, mut sut, .{ name: "heme_rl_sut" })
+}
