@@ -16,9 +16,11 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/errors.blood` | FastAPI-style `HttpException`, `HttpErrorDetail`, and `raise_http` (`fails { http.Answered }`) |
 | `src/openapi.blood` | OpenAPI 3.1.0 generator (`ApiContract`, `auto_bearer_auth`, `Form`, auto `422` `ValidationError`, `SchemaRegistry`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, UX options, SRI, CSP (`connect_src`), and security headers |
-| `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + `ETag`/`304`, `cors_config`) |
+| `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + BLAKE3 `ETag`/`304`, `cors_config`) |
 | `src/middleware.blood` | `SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `bearer_token` |
-| `src/*_tests.blood` | Unit and loopback tests for schema, validation, Scalar, middlewares, `HttpException`, and OpenAPI |
+| `src/middleware_extra.blood` | `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp` (BLAKE3), `CompressApp` (gzip), `CsrfApp`, `HmacAuthApp`, `compute_etag`, `etag_matches` |
+| `src/*_tests.blood` | Unit, loopback, `pkg/verify` property, and Blood VM `@tag("fuzz")` tests |
+| `scripts/verify.sh` | Full verification gate (`check`, `lint`, `test`, `--release --guard`, `--asan`, `--engine vm --tag fuzz`) |
 | `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `main.blood`, tests) |
 | `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API, `seed_main.blood`, tests) |
 | `package.blood`, `workspace.blood` | Library and workspace manifests (`src: "src"`, `members: [".", "examples/*"]`) |
@@ -28,7 +30,8 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 ```sh
 blood check                         # types, ownership, and effect checks across workspace
 blood lint                          # static lint checks
-blood test                          # unit and zero-socket loopback tests
+blood test --skip-tag fuzz         # unit, loopback, and pkg/verify property tests
+./scripts/verify.sh                 # check, lint, tests, --release --guard, --asan, and VM fuzzing
 blood run todos_example.main        # start the Todo API example on :3000
 blood run auth_example.seed.main -- all  # seed demo users & admin@example.com
 blood run auth_example.main         # start the Auth API example on :8000

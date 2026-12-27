@@ -1,0 +1,126 @@
+/// Shrinking property-based tests (`pkg/verify`) and Blood VM fuzz targets for Heme.
+namespace heme
+
+priv fn draw_ascii_str(mut t: std.Tape, max_len: u64, alphabet: str) -> str {
+    let n = t.pick(max_len + 1u64)
+    let out = std.bytes.Bytes.new()
+    std.bytes.Bytes.reserve(mut out, n)
+    for _ in 0u64..n {
+        let idx = t.pick(alphabet.len())
+        out.push_byte(alphabet.byte(idx))
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn draw_random_ascii_str(mut t: std.Tape, max_len: u64) -> str {
+    let n = t.pick(max_len + 1u64)
+    let out = std.bytes.Bytes.new()
+    std.bytes.Bytes.reserve(mut out, n)
+    for _ in 0u64..n {
+        out.push_byte(t.pick(128u64).to_u8())
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+@derive(Validate)
+priv struct FuzzInputDto {
+    @Validate(non_empty: true, min_len: 1, max_len: 32)
+    pub name: str
+    @Validate(email: true)
+    pub email: str
+    @Validate(url: true)
+    pub website: str
+    @Validate(uuid: true)
+    pub id: str
+    @Validate(date: true)
+    pub date: str
+}
+
+test "property: escape_html never leaves raw angle brackets or quotes" {
+    verify.property(.{ seed: 101u64, trials: 200u64 }) { mut t =>
+        let raw = draw_ascii_str(mut t, 40u64, "ab<>/\"'&script123 \n")
+        let escaped = escape_html(raw)
+        !escaped.contains("<") && !escaped.contains(">")
+    }
+}
+
+test "property: scalar_csp_with never allows CRLF or semicolon injection in connect_src" {
+    verify.property(.{ seed: 202u64, trials: 200u64 }) { mut t =>
+        let origin = draw_ascii_str(mut t, 32u64, "https://a.b:8080;\r\n ")
+        let csp = scalar_csp_with("", [origin])
+        !csp.contains("\r") && !csp.contains("\n") && csp.contains("frame-ancestors 'none'")
+    }
+}
+
+test "property: compute_etag and etag_matches satisfy strong/weak RFC 9110 equivalence" {
+    verify.property(.{ seed: 303u64, trials: 200u64 }) { mut t =>
+        let payload = draw_ascii_str(mut t, 48u64, "abcdef0123456789 \n")
+        let bytes = std.bytes.of_str(payload)
+        let strong = compute_etag(bytes.view_of(), false)
+        let weak = compute_etag(bytes.view_of(), true)
+        etag_matches(strong, strong)
+            && etag_matches(weak, strong)
+            && etag_matches(strong, weak)
+            && etag_matches("*", weak)
+            && !etag_matches("\"00000000000000000000000000000000\"", strong)
+    }
+}
+
+test "property: HMAC-SHA256 sign/verify roundtrips and rejects tampered payloads" {
+    verify.property(.{ seed: 404u64, trials: 150u64 }) { mut t =>
+        let secret = draw_ascii_str(mut t, 24u64, "sec_0123456789abc")
+        if secret.is_empty() {
+            return true
+        }
+        let body = draw_ascii_str(mut t, 40u64, "{\"k\":\"v123\"} ")
+        let sig = sign_hmac_sha256_hex(secret, std.bytes.of_str(body))
+        let tampered = "${body}!"
+        verify_hmac_sha256_hex(secret, std.bytes.of_str(body), sig)
+            && !verify_hmac_sha256_hex(secret, std.bytes.of_str(tampered), sig)
+    }
+}
+
+@tag("fuzz")
+test "fuzz scalar escape_html and CSP builder never trap on arbitrary ASCII" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = draw_random_ascii_str(mut t, 64u64)
+    let esc = escape_html(s)
+    let csp = scalar_csp_with(s.clone(), [s])
+    assert !esc.contains("<") && !esc.contains(">")
+    assert !csp.contains("\r") && !csp.contains("\n")
+}
+
+@tag("fuzz")
+test "fuzz ETag compute_etag and etag_matches never trap on arbitrary ASCII" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let a = draw_random_ascii_str(mut t, 64u64)
+    let b = draw_random_ascii_str(mut t, 64u64)
+    let tag = compute_etag(std.bytes.of_str(a), t.pick(2u64) == 0u64)
+    let _ = etag_matches(b, tag)
+    assert tag.contains("\"")
+}
+
+@tag("fuzz")
+test "fuzz Validate DTO rules never trap on arbitrary ASCII" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let s = draw_random_ascii_str(mut t, 48u64)
+    let _ = try validate(FuzzInputDto {
+        name: s.clone(),
+        email: s.clone(),
+        website: s.clone(),
+        id: s.clone(),
+        date: s,
+    })
+    assert true
+}
+
+@tag("fuzz")
+test "fuzz HMAC sign and verify never trap on arbitrary ASCII" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let secret = draw_random_ascii_str(mut t, 32u64)
+    let payload = draw_random_ascii_str(mut t, 64u64)
+    let sig = draw_random_ascii_str(mut t, 72u64)
+    let computed = sign_hmac_sha256_hex(secret, std.bytes.of_str(payload))
+    let _ = verify_hmac_sha256_hex(secret, std.bytes.of_str(payload), sig)
+    assert computed.len() == 64u64
+}

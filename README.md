@@ -17,9 +17,9 @@
 FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.23`), featuring:
 
 - **Declarative typed routes** via `@derive(http.Api)`
-- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)` (constraints, `Map<str, V>`, `Form`, auto `422` `ValidationError`)
-- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `nested`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
-- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `bearer_token`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
+- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`)
+- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `date`, `nested`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
+- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CompressApp`, `CsrfApp`, `HmacAuthApp`, `bearer_token`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
 - **Scalar API Reference** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, CSP (`connect_src`), and security headers
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 - **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC, and Scalar docs
@@ -39,9 +39,14 @@ heme/
 │   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood
-│   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, ETag/304, CORS)
+│   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, BLAKE3 ETag/304, CORS)
 │   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, Health, RateLimit, Timing/Log
-│   └── middleware_tests.blood   # Unit and loopback tests for middlewares, HttpException, OpenAPI
+│   ├── middleware_extra.blood   # ErrorHandler, BodyLimit, ETag, Compress (gzip), Csrf, HmacAuth
+│   ├── middleware_tests.blood   # Unit and loopback tests for middlewares, HttpException, OpenAPI
+│   ├── middleware_extra_tests.blood
+│   └── verify_tests.blood       # pkg/verify property tests and Blood VM fuzz targets
+├── scripts/
+│   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)
 └── examples/
     ├── todos/                   # Todo List CRUD example (`heme_todos`, port 3000)
     └── auth/                    # JWT, Argon2id, OTP reset, seed CLI & Admin RBAC example (`heme_auth`, port 8000)
@@ -81,9 +86,14 @@ Then open:
 ## Check, Lint, Test & Build
 
 ```sh
+./scripts/verify.sh
+# Or run individual gates:
 blood check
 blood lint
-blood test
+blood test --skip-tag fuzz
+blood test --release --guard --skip-tag fuzz
+blood test --asan --skip-tag fuzz
+blood test --engine vm --tag fuzz --fuzz 40
 blood build todos_example.main -o ./heme-todos
 blood build auth_example.main -o ./heme-auth
 ```
@@ -144,6 +154,15 @@ Compiled **Heme** Auth binary (`bsqlite` + `pkg/jwt` + `std.crypto.argon2id`) vs
 - **Authenticated SQLite read (`/api/v1/auth/me`):** Golang achieved higher mean throughput (`7,779` vs. `5,745 req/s`), while Heme kept lower p95/p99 tail latency (`5.5 ms` vs. `7.8 ms` p99).
 - **Argon2id login (`/api/v1/auth/login`):** Golang led (`15.4` vs. `6.8 req/s`) thanks to `golang.org/x/crypto/argon2` assembly routines vs. Blood's pure pre-alpha `std.crypto.argon2id`.
 - **Memory footprint:** Without a tracing GC, Heme stayed at **2.1 MB RSS** after returning temporary `64 MiB` Argon2id buffers to the OS, whereas Golang's GC retained **538.5 MB RSS** after the same login spike.
+
+## Related Work & Acknowledgements
+
+I started **Heme** independently without knowing that around the same time someone else was building another FastAPI-inspired web framework in Blood with a very similar goal — [**Plasma**](https://github.com/hlix-ai/plasma) (funny coincidence, and genuinely cool to see the Blood ecosystem exploring the same space!). After discovering Plasma, I also adopted and adapted several great ideas from it (such as `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp`, BLAKE3 `ETagApp`, `CsrfApp`, `HmacAuthApp`, OpenAPI 3.1 `nullable` refinements, and `pkg/verify` + VM fuzzing checks).
+
+The two projects take complementary approaches:
+
+- **Heme** builds directly on Blood's standard `http` package (`@derive(http.Api)`, composable `http.App` layers, and auto-generated typed clients) together with compile-time `@derive(heme.Schema)` / `@derive(heme.Validate)` and a hardened Scalar UI — prioritizing declarative, minimal-boilerplate APIs.
+- [**Plasma**](https://github.com/hlix-ai/plasma) implements a standalone `caps: []` core with explicit routing and Axum-style extractors, its own HTTP/1.1 & WebSocket server, SSE streaming, Cloudflare Workers Wasm support, and TLA+ / external oracle verification.
 
 ## License
 

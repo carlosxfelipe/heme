@@ -1,0 +1,509 @@
+/// Additional composable `http.App` middleware layers for Heme:
+/// `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CompressApp`, `CsrfApp`, and `HmacAuthApp`.
+namespace heme
+
+// ── Shared header & path helpers ────────────────────────────────────────────────────────────
+
+priv fn copy_headers_matching(
+    headers_raw: str,
+    move into_resp: http.Response,
+    pred: |str| -> bool,
+) -> http.Response {
+    if headers_raw.is_empty() {
+        return into_resp
+    }
+    let out = move into_resp
+    for raw_line in headers_raw.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        if (try line.find(":")) is .Ok(colon) {
+            let name = line[..colon].trim()
+            let val = line[(colon + 1u64)..].trim()
+            if !name.is_empty() && pred(name) {
+                out = out.with_added_header(name, val)
+            }
+        }
+    }
+    out
+}
+
+priv fn is_safe_error_header(name: str) -> bool {
+    let low = std.text.lower(name)
+    low == "x-request-id"
+        || low == "vary"
+        || low.starts_with("access-control-")
+        || low.starts_with("x-ratelimit-")
+}
+
+priv fn is_304_preserved_header(name: str) -> bool {
+    let low = std.text.lower(name)
+    low == "etag"
+        || low == "cache-control"
+        || low == "vary"
+        || low == "expires"
+        || low == "date"
+        || low == "content-location"
+        || low == "x-request-id"
+        || low.starts_with("access-control-")
+        || low.starts_with("x-ratelimit-")
+}
+
+priv fn req_path_str(req: http.Request) -> str {
+    match (try std.text.from_utf8_slice(req.path())) {
+        .Ok(p) => p,
+        .Err(_) => "",
+    }
+}
+
+priv fn path_matches_patterns(path: str, patterns: [str]) -> bool {
+    for pat in patterns {
+        if pat.ends_with("*") {
+            let prefix = pat[..(pat.len() - 1u64)]
+            if path.starts_with(prefix) {
+                return true
+            }
+        } else if path == pat {
+            return true
+        }
+    }
+    false
+}
+
+priv fn status_reason_5xx(status: u16) -> str {
+    match status {
+        500u16 => "Internal Server Error",
+        502u16 => "Bad Gateway",
+        503u16 => "Service Unavailable",
+        504u16 => "Gateway Timeout",
+        _ => "Server Error",
+    }
+}
+
+// ── ErrorHandlerApp ─────────────────────────────────────────────────────────────────────────
+
+/// Configuration for [[ErrorHandlerApp]].
+@derive(Copy, Eq, Show)
+pub struct ErrorHandlerConfig {
+    pub include_internal_details: bool = false
+}
+
+/// Middleware layer that normalizes `5xx` responses into [[HttpErrorDetail]] JSON
+/// and redacts internal `500` details by default while preserving safe correlation/CORS headers.
+pub layer ErrorHandlerApp(config: ErrorHandlerConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let resp = http.App.handle(mut req)
+        if resp.status < 500u16 {
+            return resp
+        }
+        let ct_low = std.text.lower(resp.content_type.trim())
+        let is_json = ct_low.contains("json")
+        if resp.status == 500u16 && !config.include_internal_details {
+            let redacted = HttpException {
+                status_code: 500u16,
+                detail: "Internal Server Error",
+            }.to_response()
+            return copy_headers_matching(resp.headers, move redacted, is_safe_error_header)
+        }
+        let body_empty = match resp.body {
+            .Empty | .SizedEmpty(_) => true,
+            .Text(t) => t.trim().is_empty(),
+            .Bytes(b) => b.is_empty(),
+        }
+        if !is_json || body_empty {
+            let detail = match resp.body {
+                .Text(t) if !t.trim().is_empty() => t.trim(),
+                _ => status_reason_5xx(resp.status),
+            }
+            let normalized = HttpException {
+                status_code: resp.status,
+                detail,
+            }.to_response()
+            return copy_headers_matching(resp.headers, move normalized, is_safe_error_header)
+        }
+        resp
+    }
+}
+
+// ── BodyLimitApp ────────────────────────────────────────────────────────────────────────────
+
+/// Configuration for [[BodyLimitApp]].
+@derive(Copy, Eq, Show)
+pub struct BodyLimitConfig {
+    pub max_bytes: u64 = 1_048_576u64
+}
+
+/// Middleware layer that rejects requests exceeding `config.max_bytes` with `413 Payload Too Large`.
+pub layer BodyLimitApp(config: BodyLimitConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.head.content_length > config.max_bytes || req.body_bytes().len() > config.max_bytes {
+            return HttpException {
+                status_code: 413u16,
+                detail: "Request body exceeds ${config.max_bytes} bytes",
+            }.to_response()
+        }
+        http.App.handle(mut req)
+    }
+}
+
+// ── ETag utilities & ETagApp ────────────────────────────────────────────────────────────────
+
+/// Computes an RFC 9110 ETag from `bytes` using BLAKE3 (first 16 bytes, 32 lowercase hex chars).
+pub fn compute_etag(bytes: [u8], weak: bool) -> str {
+    let digest = std.hash.blake3(bytes)
+    let out = std.bytes.Bytes.new()
+    std.bytes.Bytes.reserve(mut out, 40u64)
+    if weak {
+        out.push_str("W/")
+    }
+    out.push_byte('"')
+    for i in 0u64..16u64 {
+        out.push_hex(digest[i].to_u64(), 2u64, .Lower)
+    }
+    out.push_byte('"')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Computes an RFC 9110 ETag from a UTF-8 string `raw` using BLAKE3.
+pub fn compute_etag_str(raw: str, weak: bool) -> str {
+    compute_etag(std.bytes.of_str(raw), weak)
+}
+
+priv fn strip_weak_prefix(tag: str) -> str {
+    let t = tag.trim()
+    if t.starts_with("W/") || t.starts_with("w/") {
+        t[2u64..].trim()
+    } else {
+        t
+    }
+}
+
+/// Evaluates RFC 9110 weak comparison for `If-None-Match` against `target_etag`.
+pub fn etag_matches(if_none_match: str, target_etag: str) -> bool {
+    let target = strip_weak_prefix(target_etag)
+    if target.is_empty() {
+        return false
+    }
+    for part in if_none_match.split(",") {
+        let candidate = part.trim()
+        if candidate == "*" {
+            return true
+        }
+        if strip_weak_prefix(candidate) == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Configuration for [[ETagApp]].
+@derive(Copy, Eq, Show)
+pub struct ETagConfig {
+    pub weak: bool = true
+}
+
+/// Middleware layer that computes BLAKE3 `ETag` headers on `200` `GET`/`HEAD` responses
+/// and serves `304 Not Modified` when `If-None-Match` matches.
+pub layer ETagApp(config: ETagConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let method = req.method()
+        let resp = http.App.handle(mut req)
+        if (!(method is .Get) && !(method is .Head)) || resp.status != 200u16 {
+            return resp
+        }
+        let etag: str = match resp.header("ETag") {
+            .Some(existing) if !existing.trim().is_empty() => existing.trim(),
+            _ => {
+                let computed = match resp.body {
+                    .Text(t) => compute_etag(std.bytes.of_str(t), config.weak),
+                    .Bytes(b) => compute_etag(b.view_of(), config.weak),
+                    .Empty | .SizedEmpty(_) => "",
+                }
+                if !computed.is_empty() {
+                    resp = resp.with_header("ETag", computed)
+                }
+                computed
+            },
+        }
+        if !etag.is_empty() {
+            if req.header("If-None-Match") is .Some(inm) && etag_matches(inm, etag) {
+                let not_mod = http.Response.empty(304u16)
+                return copy_headers_matching(resp.headers, move not_mod, is_304_preserved_header)
+            }
+        }
+        resp
+    }
+}
+
+// ── CompressApp (gzip) ──────────────────────────────────────────────────────────────────────
+
+/// Configuration for [[CompressApp]].
+@derive(Copy, Eq, Show)
+pub struct CompressConfig {
+    pub min_bytes: u64 = 256u64
+    pub level: u8 = 6u8
+}
+
+priv fn accepts_gzip(accept_encoding: str) -> bool {
+    for part in accept_encoding.split(",") {
+        let segs = part.trim().split(";")
+        if segs.is_empty() {
+            continue
+        }
+        let enc = std.text.lower(segs[0u64].trim())
+        if enc != "gzip" && enc != "*" {
+            continue
+        }
+        let allowed = true
+        for i in 1u64..segs.len() {
+            let param = std.text.lower(segs[i].trim())
+            if param.starts_with("q=") {
+                let q = param[2u64..].trim()
+                if q == "0" || q == "0.0" || q == "0.00" || q == "0.000" {
+                    allowed = false
+                }
+            }
+        }
+        if enc == "gzip" {
+            return allowed
+        }
+        if enc == "*" && allowed {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_precompressed_content_type(ct: str) -> bool {
+    let low = std.text.lower(ct.trim())
+    low.starts_with("image/")
+        || low.starts_with("video/")
+        || low.starts_with("audio/")
+        || low.starts_with("application/gzip")
+        || low.starts_with("application/zip")
+        || low.starts_with("application/wasm")
+        || low.starts_with("font/woff2")
+}
+
+priv fn append_vary(move resp: http.Response, token: str) -> http.Response {
+    let want = std.text.lower(token)
+    match resp.header("Vary") {
+        .Some(existing) => {
+            for part in existing.split(",") {
+                if std.text.lower(part.trim()) == want {
+                    return resp
+                }
+            }
+            resp.with_header("Vary", "${existing}, ${token}")
+        },
+        .None => resp.with_header("Vary", token),
+    }
+}
+
+priv fn weaken_etag_if_strong(move resp: http.Response) -> http.Response {
+    match resp.header("ETag") {
+        .Some(tag) => {
+            let trimmed = tag.trim()
+            if !trimmed.starts_with("W/") && !trimmed.starts_with("w/") && trimmed.starts_with("\"") {
+                resp.with_header("ETag", "W/${trimmed}")
+            } else {
+                resp
+            }
+        },
+        .None => resp,
+    }
+}
+
+/// Middleware layer that compresses eligible buffered responses using `std.compress.gzip`
+/// when allowed by `Accept-Encoding`.
+pub layer CompressApp(config: CompressConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let resp = http.App.handle(mut req)
+        if resp.status == 101u16 || resp.status == 204u16 || resp.status == 304u16 {
+            return resp
+        }
+        if resp.header("Content-Encoding") is .Some(_) {
+            return resp
+        }
+        let .Some(ae) = req.header("Accept-Encoding") else {
+            return resp
+        }
+        if !accepts_gzip(ae) {
+            return resp
+        }
+        if !resp.content_type.is_empty() && is_precompressed_content_type(resp.content_type) {
+            return resp
+        }
+        let raw_bytes: Vec<u8> = match resp.body {
+            .Text(t) => std.bytes.of_str(t),
+            .Bytes(b) => b.clone(),
+            .Empty | .SizedEmpty(_) => return resp,
+        }
+        if raw_bytes.len() < config.min_bytes {
+            return resp
+        }
+        let compressed = std.compress.gzip.compress_level(raw_bytes.view_of(), config.level)
+        if compressed.len() >= raw_bytes.len() {
+            return resp
+        }
+        let comp_len = compressed.len()
+        let had_cl = resp.header("Content-Length") is .Some(_)
+        let out = http.Response {
+            status: resp.status,
+            content_type: resp.content_type,
+            headers: resp.headers,
+            body: http.Body.Bytes(move compressed),
+        }.with_header("Content-Encoding", "gzip")
+        if had_cl {
+            out = out.with_header("Content-Length", "${comp_len}")
+        }
+        let out2 = append_vary(move out, "Accept-Encoding")
+        weaken_etag_if_strong(move out2)
+    }
+}
+
+// ── CsrfApp ─────────────────────────────────────────────────────────────────────────────────
+
+/// Configuration for double-submit cookie [[CsrfApp]].
+@derive(Eq, Show)
+pub struct CsrfConfig {
+    pub cookie_name: str = "heme_csrf"
+    pub header_name: str = "X-CSRF-Token"
+    pub exempt_paths: Vec<str> = []
+}
+
+/// Middleware layer enforcing double-submit cookie CSRF protection on mutating HTTP methods
+/// (`POST`, `PUT`, `PATCH`, `DELETE`, `QUERY`) with constant-time token comparison.
+pub layer CsrfApp(config: CsrfConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.method() {
+            .Get | .Head | .Options | .Connect | .Trace => return http.App.handle(mut req),
+            .Post | .Put | .Patch | .Delete | .Query => {},
+        }
+        if !config.exempt_paths.is_empty() {
+            let path = req_path_str(req)
+            if path_matches_patterns(path, config.exempt_paths.view_of()) {
+                return http.App.handle(mut req)
+            }
+        }
+        let .Some(cookie_hdr) = req.header("Cookie") else {
+            return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+        }
+        let .Some(cookie_tok) = http.Cookie.get(cookie_hdr, config.cookie_name) else {
+            return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+        }
+        let .Some(header_tok) = req.header(config.header_name) else {
+            return HttpException { status_code: 403u16, detail: "Missing CSRF header" }.to_response()
+        }
+        let ct = cookie_tok.trim()
+        let ht = header_tok.trim()
+        if ct.is_empty() || ht.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(ct), std.bytes.of_str(ht)) {
+            return HttpException { status_code: 403u16, detail: "Invalid CSRF token" }.to_response()
+        }
+        http.App.handle(mut req)
+    }
+}
+
+// ── HmacAuthApp ─────────────────────────────────────────────────────────────────────────────
+
+/// Computes lowercase hex HMAC-SHA256 of `payload` keyed by `secret`.
+pub fn sign_hmac_sha256_hex(secret: str, payload: [u8]) -> str {
+    let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(secret), payload)
+    let out = std.bytes.Bytes.new()
+    std.bytes.Bytes.reserve(mut out, 64u64)
+    for i in 0u64..32u64 {
+        out.push_hex(mac[i].to_u64(), 2u64, .Lower)
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Verifies a hex-encoded HMAC-SHA256 signature in constant time (`std.crypto.ct_eq`).
+pub fn verify_hmac_sha256_hex(secret: str, payload: [u8], signature_hex: str) -> bool {
+    if secret.is_empty() {
+        return false
+    }
+    let expected = sign_hmac_sha256_hex(secret, payload)
+    let provided = std.text.lower(signature_hex.trim())
+    std.crypto.ct_eq(std.bytes.of_str(expected), std.bytes.of_str(provided))
+}
+
+/// Configuration for [[HmacAuthApp]].
+@derive(Eq, Show)
+pub struct HmacAuthConfig {
+    pub header_name: str = "X-Signature-256"
+    pub signature_prefix: str = "sha256="
+    pub secret: str
+    pub max_body_bytes: u64 = 32_768u64
+    pub public_paths: Vec<str> = []
+}
+
+/// Middleware layer verifying HMAC-SHA256 webhook signatures in constant time
+/// with a bounded body cap (`413` on oversized bodies, `401` on invalid signatures).
+pub layer HmacAuthApp(config: HmacAuthConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if !config.public_paths.is_empty() {
+            let path = req_path_str(req)
+            if path_matches_patterns(path, config.public_paths.view_of()) {
+                return http.App.handle(mut req)
+            }
+        }
+        let body = req.body_bytes()
+        if body.len() > config.max_body_bytes {
+            return HttpException {
+                status_code: 413u16,
+                detail: "Signed webhook body exceeds ${config.max_body_bytes} bytes",
+            }.to_response()
+        }
+        let .Some(raw_sig) = req.header(config.header_name) else {
+            return HttpException {
+                status_code: 401u16,
+                detail: "Missing webhook signature header",
+            }.to_response()
+        }
+        let trimmed = raw_sig.trim()
+        let sig: str = if !config.signature_prefix.is_empty() {
+            let p_low = std.text.lower(config.signature_prefix)
+            if !std.text.lower(trimmed).starts_with(p_low) {
+                return HttpException {
+                    status_code: 401u16,
+                    detail: "Invalid webhook signature prefix",
+                }.to_response()
+            }
+            trimmed[config.signature_prefix.len()..].clone()
+        } else {
+            trimmed.clone()
+        }
+        if !verify_hmac_sha256_hex(config.secret, body, sig) {
+            return HttpException {
+                status_code: 401u16,
+                detail: "Invalid webhook signature",
+            }.to_response()
+        }
+        http.App.handle(mut req)
+    }
+}

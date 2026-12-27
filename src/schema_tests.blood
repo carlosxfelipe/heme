@@ -55,9 +55,13 @@ pub struct ConstrainedUser {
     @Schema(min_len: 1, max_len: 5)
     pub roles: Vec<str> = ["user"]
     pub labels: Map<str, str> = Map.new()
+    @Schema(date: true)
+    pub birth_date: Option<str> = .None
+    pub backup_priority: Option<SamplePriority> = .None
+    pub opt_tags: Vec<Option<str>> = []
 }
 
-test "derive Schema emits JSON Schema constraints, formats, deprecated, and Map additionalProperties" {
+test "derive Schema emits JSON Schema constraints, formats, deprecated, nullable, and Map additionalProperties" {
     let raw = Schema.schema_json<ConstrainedUser>()
     let doc = std.json.decode<std.json.Value>(raw)?
     let props = doc.get("properties")?
@@ -69,6 +73,8 @@ test "derive Schema emits JSON Schema constraints, formats, deprecated, and Map 
 
     assert props.get("email")?.get("format")?.as_str() == .Some("email")
     assert props.get("website")?.get("format")?.as_str() == .Some("uri")
+    assert props.get("website")?.get("type")?.at(0u64)?.as_str() == .Some("string")
+    assert props.get("website")?.get("type")?.at(1u64)?.as_str() == .Some("null")
 
     let leg = props.get("legacy_id")?
     assert leg.get("format")?.as_str() == .Some("uuid")
@@ -85,4 +91,21 @@ test "derive Schema emits JSON Schema constraints, formats, deprecated, and Map 
     let labels = props.get("labels")?
     assert labels.get("type")?.as_str() == .Some("object")
     assert labels.get("additionalProperties")?.get("type")?.as_str() == .Some("string")
+
+    let bd = props.get("birth_date")?
+    assert bd.get("format")?.as_str() == .Some("date")
+    assert bd.get("type")?.at(0u64)?.as_str() == .Some("string")
+    assert bd.get("type")?.at(1u64)?.as_str() == .Some("null")
+
+    let bp = props.get("backup_priority")?
+    assert bp.get("anyOf")?.at(0u64)?.get("$$ref")?.as_str() == .Some("#/components/schemas/SamplePriority")
+    assert bp.get("anyOf")?.at(1u64)?.get("type")?.as_str() == .Some("null")
+
+    let opt_tags = props.get("opt_tags")?
+    assert opt_tags.get("items")?.get("type")?.at(0u64)?.as_str() == .Some("string")
+    assert opt_tags.get("items")?.get("type")?.at(1u64)?.as_str() == .Some("null")
+
+    let opt_prio_json = Schema.schema_json<Option<SamplePriority>>()
+    assert opt_prio_json.contains("anyOf")
+    assert opt_prio_json.contains(r##""$ref":"#/components/schemas/SamplePriority""##)
 }

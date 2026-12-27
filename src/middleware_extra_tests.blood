@@ -1,0 +1,210 @@
+/// Unit and zero-socket loopback tests for `ErrorHandlerApp`, `BodyLimitApp`,
+/// `ETagApp`, `CompressApp`, `CsrfApp`, and `HmacAuthApp`.
+namespace heme
+
+@derive(http.Api)
+priv service ExtraMwApi {
+    @http.get(path: "/ok", public: true)
+    fn ok() -> str
+
+    @http.get(path: "/large", public: true)
+    fn large() -> str
+
+    @http.get(path: "/boom-plain", public: true)
+    fn boom_plain() -> str fails { http.Answered }
+
+    @http.get(path: "/boom-503", public: true)
+    fn boom_503() -> str fails { http.Answered }
+
+    @http.post(path: "/mutate", public: true)
+    fn mutate() -> str
+
+    @http.post(path: "/webhook", public: true)
+    @http.raw_body(body)
+    fn webhook(body: [u8]) -> str
+
+    @http.post(path: "/public/ping", public: true)
+    fn public_ping() -> str
+}
+
+priv layer ExtraMwLive: ExtraMwApi {
+    fn ok() -> str { "hello" }
+
+    fn large() -> str {
+        // Repetitive text so gzip compression shrinks well below original size.
+        "heme-compress-payload-".repeat(24u64)
+    }
+
+    fn boom_plain() -> str fails { http.Answered } {
+        fail http.Answered {
+            answer: http.Response.text(500u16, "sqlite error: secret table path /var/db/secret.db")
+                .with_header("X-Internal-Secret", "do-not-leak"),
+        }
+    }
+
+    fn boom_503() -> str fails { http.Answered } {
+        fail http.Answered {
+            answer: http.Response.text(503u16, "upstream maintenance"),
+        }
+    }
+
+    fn mutate() -> str { "mutated" }
+
+    fn webhook(body: [u8]) -> str { "len:${body.len()}" }
+
+    fn public_ping() -> str { "pong" }
+}
+
+test "ErrorHandlerApp redacts 500 internal details while preserving safe headers" {
+    provide {
+        ExtraMwLive,
+        ExtraMwApi.Http.App,
+        ErrorHandlerApp(ErrorHandlerConfig {}),
+        RequestIdApp,
+    } {
+        let r500 = http.call(.Get, "/boom-plain")
+        assert r500.status == 500u16
+        assert r500.content_type.contains("application/json")
+        assert r500.header("X-Request-Id") == .Some("req-1")
+        assert r500.header("X-Internal-Secret") is .None
+        let b500 = std.text.from_utf8_slice(r500.body.as_bytes())?
+        assert b500 == r#"{"detail":"Internal Server Error"}"#
+
+        let r503 = http.call(.Get, "/boom-503")
+        assert r503.status == 503u16
+        let b503 = std.text.from_utf8_slice(r503.body.as_bytes())?
+        assert b503 == r#"{"detail":"upstream maintenance"}"#
+    }
+
+    provide {
+        ExtraMwLive,
+        ExtraMwApi.Http.App,
+        ErrorHandlerApp(ErrorHandlerConfig { include_internal_details: true }),
+    } {
+        let dev500 = http.call(.Get, "/boom-plain")
+        assert dev500.status == 500u16
+        let bdev = std.text.from_utf8_slice(dev500.body.as_bytes())?
+        assert bdev.contains("sqlite error: secret table path")
+    }
+}
+
+test "BodyLimitApp rejects oversized bodies with 413" {
+    provide { ExtraMwLive, ExtraMwApi.Http.App, BodyLimitApp(BodyLimitConfig { max_bytes: 8u64 }) } {
+        let small = http.call(.Post, "/mutate", "", "12345678")
+        assert small.status == 200u16
+
+        let big = http.call(.Post, "/mutate", "", "123456789")
+        assert big.status == 413u16
+        let body = std.text.from_utf8_slice(big.body.as_bytes())?
+        assert body.contains("exceeds 8 bytes")
+    }
+}
+
+test "ETagApp computes BLAKE3 ETag and serves 304 on If-None-Match" {
+    provide {
+        ExtraMwLive,
+        ExtraMwApi.Http.App,
+        ETagApp(ETagConfig { weak: true }),
+        RequestIdApp,
+    } {
+        let first = http.call(.Get, "/ok")
+        assert first.status == 200u16
+        let etag = first.header("ETag") ?? ""
+        assert etag.starts_with("W/\"")
+
+        let cached = http.call(.Get, "/ok", "If-None-Match: ${etag}\r\n")
+        assert cached.status == 304u16
+        assert cached.header("ETag") == .Some(etag)
+        assert cached.header("X-Request-Id") == .Some("req-2")
+        assert cached.body.as_bytes().is_empty()
+
+        let miss = http.call(.Get, "/ok", "If-None-Match: \"other\"\r\n")
+        assert miss.status == 200u16
+    }
+}
+
+test "CompressApp gzips eligible responses, weakens strong ETags, and honors q=0" {
+    provide {
+        ExtraMwLive,
+        ExtraMwApi.Http.App,
+        ETagApp(ETagConfig { weak: false }),
+        CompressApp(CompressConfig { min_bytes: 64u64, level: 6u8 }),
+    } {
+        let gz = http.call(.Get, "/large", "Accept-Encoding: deflate, gzip\r\n")
+        assert gz.status == 200u16
+        assert gz.header("Content-Encoding") == .Some("gzip")
+        assert (gz.header("Vary") ?? "").contains("Accept-Encoding")
+        assert (gz.header("ETag") ?? "").starts_with("W/\"")
+        let raw_gz = gz.body.as_bytes()
+        let decompressed = std.compress.gzip.decompress(raw_gz, 65_536u64)?
+        let text = std.text.from_utf8_slice(decompressed.view_of())?
+        assert text == "heme-compress-payload-".repeat(24u64)
+
+        let rejected = http.call(.Get, "/large", "Accept-Encoding: gzip;q=0\r\n")
+        assert rejected.status == 200u16
+        assert rejected.header("Content-Encoding") is .None
+
+        // Below min_bytes is left uncompressed.
+        let small = http.call(.Get, "/ok", "Accept-Encoding: gzip\r\n")
+        assert small.status == 200u16
+        assert small.header("Content-Encoding") is .None
+    }
+}
+
+test "CsrfApp enforces double-submit cookie on mutating methods and allows safe/exempt routes" {
+    let cfg = CsrfConfig { exempt_paths: ["/public/*"] }
+    provide { ExtraMwLive, ExtraMwApi.Http.App, CsrfApp(cfg) } {
+        let safe_get = http.call(.Get, "/ok")
+        assert safe_get.status == 200u16
+
+        let exempt_post = http.call(.Post, "/public/ping")
+        assert exempt_post.status == 200u16
+
+        let no_cookie = http.call(.Post, "/mutate")
+        assert no_cookie.status == 403u16
+
+        let mismatch = http.call(.Post, "/mutate", "Cookie: heme_csrf=abc\r\nX-CSRF-Token: xyz\r\n")
+        assert mismatch.status == 403u16
+
+        let valid = http.call(.Post, "/mutate", "Cookie: heme_csrf=tok123\r\nX-CSRF-Token: tok123\r\n")
+        assert valid.status == 200u16
+        assert std.text.from_utf8_slice(valid.body.as_bytes())? == "mutated"
+    }
+}
+
+test "HmacAuthApp verifies SHA-256 webhook signatures in constant time and enforces body cap" {
+    let secret = "whsec_test_secret"
+    let payload = r#"{"event":"paid"}"#
+    let sig = sign_hmac_sha256_hex(secret, std.bytes.of_str(payload))
+    let cfg = HmacAuthConfig {
+        secret,
+        max_body_bytes: 64u64,
+        public_paths: ["/ok"],
+    }
+
+    provide { ExtraMwLive, ExtraMwApi.Http.App, HmacAuthApp(cfg) } {
+        let pub_res = http.call(.Get, "/ok")
+        assert pub_res.status == 200u16
+
+        let missing = http.call(.Post, "/webhook", "", payload)
+        assert missing.status == 401u16
+
+        let bad_prefix = http.call(.Post, "/webhook", "X-Signature-256: md5=${sig}\r\n", payload)
+        assert bad_prefix.status == 401u16
+
+        let bad_sig = http.call(.Post, "/webhook", "X-Signature-256: sha256=deadbeef\r\n", payload)
+        assert bad_sig.status == 401u16
+
+        let oversized = http.call(
+            .Post,
+            "/webhook",
+            "X-Signature-256: sha256=${sig}\r\n",
+            "x".repeat(100u64),
+        )
+        assert oversized.status == 413u16
+
+        let ok = http.call(.Post, "/webhook", "X-Signature-256: sha256=${sig}\r\n", payload)
+        assert ok.status == 200u16
+        assert std.text.from_utf8_slice(ok.body.as_bytes())? == "len:${payload.len()}"
+    }
+}

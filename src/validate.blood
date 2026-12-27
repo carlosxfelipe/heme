@@ -17,6 +17,7 @@ pub struct Validate.Attrs {
     pub email: bool = false
     pub url: bool = false
     pub uuid: bool = false
+    pub date: bool = false
     pub nested: bool = false
     pub msg: str = ""
 }
@@ -158,7 +159,8 @@ priv fn is_hex_byte(b: u8) -> bool {
 priv fn is_valid_email(raw: str) -> bool {
     if raw.is_empty() { return false }
     for i in 0u64..raw.len() {
-        if is_ascii_whitespace(raw.byte(i)) { return false }
+        let b = raw.byte(i)
+        if b <= 32u8 || b >= 127u8 { return false }
     }
     let at_idx: u64 = match (try raw.find("@")) {
         .Ok(i) => i,
@@ -167,10 +169,10 @@ priv fn is_valid_email(raw: str) -> bool {
     if at_idx == 0u64 || at_idx + 1u64 >= raw.len() { return false }
     let local = raw[..at_idx]
     let domain = raw[(at_idx + 1u64)..]
-    if domain.contains("@") || domain.starts_with(".") || domain.ends_with(".") {
+    if domain.contains("@") || domain.starts_with(".") || domain.ends_with(".") || domain.contains("..") {
         return false
     }
-    if local.starts_with(".") || local.ends_with(".") {
+    if local.starts_with(".") || local.ends_with(".") || local.contains("..") {
         return false
     }
     let dot_idx: u64 = match (try domain.find(".")) {
@@ -178,6 +180,36 @@ priv fn is_valid_email(raw: str) -> bool {
         .Err(_) => return false,
     }
     dot_idx > 0u64 && dot_idx + 1u64 < domain.len()
+}
+
+priv fn is_valid_date(raw: str) -> bool {
+    if raw.len() != 10u64 || raw.byte(4u64) != '-' || raw.byte(7u64) != '-' {
+        return false
+    }
+    for i in 0u64..10u64 {
+        if i != 4u64 && i != 7u64 {
+            let b = raw.byte(i)
+            if b < '0' || b > '9' {
+                return false
+            }
+        }
+    }
+    let year = (raw.byte(0u64) - '0').to_u64() * 1000u64
+        + (raw.byte(1u64) - '0').to_u64() * 100u64
+        + (raw.byte(2u64) - '0').to_u64() * 10u64
+        + (raw.byte(3u64) - '0').to_u64()
+    let month = (raw.byte(5u64) - '0').to_u64() * 10u64 + (raw.byte(6u64) - '0').to_u64()
+    let day = (raw.byte(8u64) - '0').to_u64() * 10u64 + (raw.byte(9u64) - '0').to_u64()
+    if month < 1u64 || month > 12u64 || day < 1u64 {
+        return false
+    }
+    let is_leap = (year % 4u64 == 0u64 && year % 100u64 != 0u64) || (year % 400u64 == 0u64)
+    let max_day: u64 = match month {
+        2u64 => if is_leap { 29u64 } else { 28u64 },
+        4u64 | 6u64 | 9u64 | 11u64 => 30u64,
+        _ => 31u64,
+    }
+    day <= max_day
 }
 
 priv fn is_valid_url(raw: str) -> bool {
@@ -223,6 +255,7 @@ pub struct heme.internal.StrSpec {
     pub email: bool = false
     pub url: bool = false
     pub uuid: bool = false
+    pub date: bool = false
     pub msg: str = ""
 }
 
@@ -274,6 +307,9 @@ priv fn check_str_rules(
     }
     if spec.uuid && !is_valid_uuid(trimmed) {
         push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "uuid", "${field} must be a valid UUID"))
+    }
+    if spec.date && !is_valid_date(trimmed) {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "date", "${field} must be a valid ISO date (YYYY-MM-DD)"))
     }
 }
 
@@ -510,6 +546,7 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         let has_email = std.meta.attr_bool(f.attrs, "email")?
         let has_url = std.meta.attr_bool(f.attrs, "url")?
         let has_uuid = std.meta.attr_bool(f.attrs, "uuid")?
+        let has_date = std.meta.attr_bool(f.attrs, "date")?
         let has_nested = std.meta.attr_bool(f.attrs, "nested")?
         let custom_msg = std.meta.attr_str(f.attrs, "msg", "")?
 
@@ -530,7 +567,7 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         }
 
         let any_rule = has_req || has_non_empty || has_min_len || has_max_len || has_exact_len
-            || has_min || has_max || has_email || has_url || has_uuid || has_nested
+            || has_min || has_max || has_email || has_url || has_uuid || has_date || has_nested
         if !any_rule {
             continue
         }
@@ -576,6 +613,7 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                     std.meta.FieldInit { name: "email", value: std.meta.bool_lit(mut b, has_email) },
                     std.meta.FieldInit { name: "url", value: std.meta.bool_lit(mut b, has_url) },
                     std.meta.FieldInit { name: "uuid", value: std.meta.bool_lit(mut b, has_uuid) },
+                    std.meta.FieldInit { name: "date", value: std.meta.bool_lit(mut b, has_date) },
                     std.meta.FieldInit { name: "msg", value: msg_e },
                 ],
             )

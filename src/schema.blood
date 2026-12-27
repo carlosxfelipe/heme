@@ -17,6 +17,7 @@ pub struct Schema.Attrs {
     pub email: bool = false
     pub url: bool = false
     pub uuid: bool = false
+    pub date: bool = false
     pub deprecated: bool = false
 }
 
@@ -140,7 +141,18 @@ impl<T: Schema> Schema for Vec<T> {
 
 impl<T: Schema> Schema for Option<T> {
     fn schema_name() -> str { Schema.schema_name<T>() }
-    fn schema_json() -> str { Schema.schema_json<T>() }
+    fn schema_json() -> str {
+        let inner_name = Schema.schema_name<T>()
+        if !inner_name.is_empty() {
+            "{\"anyOf\":[{\"$$ref\":\"#/components/schemas/${inner_name}\"},{\"type\":\"null\"}]}"
+        } else {
+            let inner = Schema.schema_json<T>()
+            match (try std.json.decode<std.json.Value>(inner)) {
+                .Ok(v) => std.json.encode(ds_make_nullable(move v)),
+                .Err(_) => inner,
+            }
+        }
+    }
     fn register_schemas(mut reg: Map<str, str>) {
         Schema.register_schemas<T>(mut reg)
     }
@@ -247,7 +259,8 @@ priv fn ds_ty_schema(
                 return std.json.ObjectBuilder.finish(move o)
             }
             if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
-                return ds_ty_schema(s, args[0u64], depth + 1u64, mut deps)?
+                let inner_val = ds_ty_schema(s, args[0u64], depth + 1u64, mut deps)?
+                return ds_make_nullable(move inner_val)
             }
             if (info.path == "std.Map" || info.name == "Map") && args.len() == 2u64 {
                 let o = std.json.object()
@@ -294,6 +307,40 @@ priv fn ds_literal_json(lit: std.meta.Literal) -> Option<std.json.Value> {
             }
         },
         _ => .None,
+    }
+}
+
+priv fn ds_make_nullable(move val: std.json.Value) -> std.json.Value {
+    match move val {
+        std.json.Value.Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                if keys[i] == "type" {
+                    match values[i] {
+                        std.json.Value.Str { value } => {
+                            if value != "null" {
+                                let tlist: Vec<std.json.Value> = [
+                                    ds_json_str(value),
+                                    ds_json_str("null"),
+                                ]
+                                values[i] = std.json.Value.List { items: tlist.items }
+                            }
+                            return std.json.Value.Object { keys, values }
+                        },
+                        _ => return std.json.Value.Object { keys, values },
+                    }
+                }
+            }
+            let null_obj = std.json.object()
+            null_obj.push("type", ds_json_str("null"))
+            let variants: Vec<std.json.Value> = [
+                std.json.Value.Object { keys, values },
+                std.json.ObjectBuilder.finish(move null_obj),
+            ]
+            let outer = std.json.object()
+            outer.push("anyOf", std.json.Value.List { items: variants.items })
+            std.json.ObjectBuilder.finish(move outer)
+        },
+        other => other,
     }
 }
 
@@ -365,6 +412,9 @@ priv fn ds_build_struct_json(
         }
         let (is_opt, inner_ty) = ds_unwrap_option(s, f.ty)
         let prop = ds_ty_schema(s, inner_ty, 0u64, mut deps)?
+        if is_opt {
+            prop = ds_make_nullable(move prop)
+        }
 
         let doc_attr = std.meta.attr_str(f.attrs, "doc", "")?
         let doc_text = if !doc_attr.is_empty() { doc_attr } else { f.doc.trim() }
@@ -384,6 +434,8 @@ priv fn ds_build_struct_json(
             "uri"
         } else if std.meta.attr_bool(f.attrs, "uuid")? {
             "uuid"
+        } else if std.meta.attr_bool(f.attrs, "date")? {
+            "date"
         } else {
             ""
         }

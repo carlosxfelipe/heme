@@ -19,44 +19,6 @@ pub struct DocsOptions {
     pub scalar: ScalarConfig = ScalarConfig {}
 }
 
-@overflow(wrap)
-priv fn fnv1a_64(raw: str) -> u64 {
-    let h: u64 = 14695981039346656037u64
-    for i in 0u64..raw.len() {
-        h = (h ^ raw.byte(i).to_u64()) * 1099511628211u64
-    }
-    h
-}
-
-priv fn u64_hex(v: u64) -> str {
-    let digits = "0123456789abcdef"
-    let out = ""
-    loop (i: u64 = 0u64) {
-        if i >= 16u64 { break }
-        let nib = (v >> (60u64 - i * 4u64)) & 15u64
-        out.push(digits[nib..(nib + 1u64)])
-        continue(i + 1u64)
-    }
-    out
-}
-
-priv fn compute_etag(raw: str) -> str {
-    "\"${u64_hex(fnv1a_64(raw))}-${raw.len()}\""
-}
-
-priv fn etag_matches(header_val: str, target_etag: str) -> bool {
-    for part in header_val.split(",") {
-        let token = part.trim()
-        if token == "*" || token == target_etag {
-            return true
-        }
-        if token.starts_with("W/") && token[2u64..].trim() == target_etag {
-            return true
-        }
-    }
-    false
-}
-
 priv fn apply_cors_headers(move resp: http.Response) -> http.Response {
     resp.with_header("Access-Control-Allow-Origin", "*")
         .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -82,7 +44,7 @@ priv fn finalize_docs_cors(req: http.Request, move resp: http.Response, options:
 /// Middleware layer wrapping an inner `http.App` (for example `TodosApi.Http.App`)
 /// to serve `/openapi.json` and interactive Scalar documentation at `/docs`.
 pub layer DocsApp(openapi_json: str, options: DocsOptions): http.App needs { http.App } {
-    let spec_etag: str = compute_etag(openapi_json)
+    let spec_etag: str = compute_etag_str(openapi_json, false)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?

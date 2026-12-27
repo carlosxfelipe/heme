@@ -80,3 +80,49 @@ test "validate_or_422 produces JSON 422 http.Answered response" {
     assert body.contains("Validation failed")
     assert body.contains("City must have at least 2 characters")
 }
+
+@derive(Validate)
+priv struct DateAndUnicodeInput {
+    @Validate(non_empty: true, min_len: 4, max_len: 4)
+    pub code: str
+    @Validate(email: true)
+    pub email: str = "ok@example.com"
+    @Validate(date: true)
+    pub birth_date: Option<str> = .None
+}
+
+test "Validate enforces ISO dates (including leap years), hardened emails, and Unicode scalar lengths" {
+    // "ação" is 4 Unicode scalar values (6 UTF-8 bytes), 2024-02-29 is a leap day.
+    validate(DateAndUnicodeInput {
+        code: "ação",
+        email: "alice.smith@example.com",
+        birth_date: .Some("2024-02-29"),
+    })?
+
+    let bad_leap = try {
+        validate(DateAndUnicodeInput {
+            code: "ação",
+            email: "a..b@example.com",
+            birth_date: .Some("2023-02-29"),
+        })?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+    assert !bad_leap.messages_for("email").is_empty()
+    assert !bad_leap.messages_for("birth_date").is_empty()
+
+    let bad_april = try {
+        validate(DateAndUnicodeInput {
+            code: "ações",
+            email: "bad\u{0007}@example.com",
+            birth_date: .Some("2024-04-31"),
+        })?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+    assert !bad_april.messages_for("code").is_empty()
+    assert !bad_april.messages_for("email").is_empty()
+    assert !bad_april.messages_for("birth_date").is_empty()
+}
