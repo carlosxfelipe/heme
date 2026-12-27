@@ -73,27 +73,79 @@ priv fn authenticate_bearer(token: str) -> UserRecord
     user
 }
 
-/// Enforces Bearer JWT authentication on protected routes and staff/superuser access on `/admin/*`.
-pub layer JwtAuthGuard: heme.AuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock } {
-    fn check_request(req: http.Request) -> Option<http.Response> {
+/// Request-scoped user cache populated by [[JwtAuthGuard]] alongside `heme.CurrentPrincipal`
+/// so authenticated endpoints avoid re-parsing JWTs or re-querying SQLite.
+pub service CurrentAuthUser {
+    fn set(user: Option<UserRecord>)
+    fn get() -> Option<UserRecord>
+}
+
+priv fn new_auth_user_box() -> std.sync.Shared<std.sync.Mutex<Option<UserRecord>>> {
+    std.sync.Shared.new_mutex<Option<UserRecord>>(.None)
+}
+
+priv fn release_auth_user_box(move b: std.sync.Shared<std.sync.Mutex<Option<UserRecord>>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
+pub layer CurrentAuthUserMemory: CurrentAuthUser {
+    let slot: std.sync.Shared<std.sync.Mutex<Option<UserRecord>>> = new_auth_user_box()
+    defer release_auth_user_box(move slot)
+
+    fn set(user: Option<UserRecord>) {
+        std.sync.Shared.with_mutex(slot, { mut cur => cur = user.clone() })
+    }
+
+    fn get() -> Option<UserRecord> {
+        std.sync.Shared.with_mutex(slot, { cur => cur.clone() })
+    }
+}
+
+priv fn principal_from_user(u: UserRecord) -> heme.Principal {
+    let roles: Vec<str> = []
+    if u.is_staff { roles.push("staff") }
+    if u.is_superuser { roles.push("superuser") }
+    heme.Principal { id: u.id.clone(), roles: move roles }
+}
+
+priv fn resolve_authenticated_user(authorization: str) -> UserRecord
+    needs { AuthRuntime, AuthStore, std.sys.Clock, heme.CurrentPrincipal, CurrentAuthUser } fails { http.Answered } {
+    if heme.CurrentPrincipal.get() is .Some(p) {
+        if CurrentAuthUser.get() is .Some(u) {
+            if u.id == p.id {
+                return u
+            }
+        }
+    }
+    let token = extract_bearer_or_401(authorization)?
+    authenticate_bearer(token)?
+}
+
+/// Enforces Bearer JWT authentication on protected routes, populates `heme.CurrentPrincipal` +
+/// [[CurrentAuthUser]], and checks staff/superuser access on `/admin/*`.
+pub layer JwtAuthGuard: heme.ScopedAuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock, CurrentAuthUser } {
+    fn check_request(req: http.Request) -> heme.AuthCheckResult {
+        CurrentAuthUser.set(.None)
         if req.match_status != 200u16 || req.method() is .Options {
-            return .None
+            return .Allow(.None)
         }
         let path = req.path()
         if is_public_auth_path(path) {
-            return .None
+            return .Allow(.None)
         }
         let token = match heme.bearer_token(req) {
             .Some(t) => t,
-            .None => return .Some(api_err_resp(401u16, "UNAUTHORIZED", "Authentication credentials were not provided.")),
+            .None => return .Reject(api_err_resp(401u16, "UNAUTHORIZED", "Authentication credentials were not provided.")),
         }
         let user = try { authenticate_bearer(token)? } catch {
-            http.Answered { answer } => return .Some(answer),
+            http.Answered { answer } => return .Reject(answer),
         }
         if is_admin_path(path) && !user.is_staff && !user.is_superuser {
-            return .Some(api_err_resp(403u16, "FORBIDDEN", "Administrator privileges required."))
+            return .Reject(api_err_resp(403u16, "FORBIDDEN", "Administrator privileges required."))
         }
-        .None
+        let p = principal_from_user(user)
+        CurrentAuthUser.set(.Some(user))
+        .Allow(.Some(p))
     }
 }
 
@@ -310,7 +362,7 @@ pub service AuthApi {
     fn admin_delete_user(authorization: str, user_id: str) -> () fails { http.Answered }
 }
 
-pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.sys.Clock, std.sys.Random } {
+pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.sys.Clock, std.sys.Random, heme.CurrentPrincipal, CurrentAuthUser } {
     fn health() -> HealthOut { HealthOut { status: "ok" } }
 
     fn ping() -> PingOut { PingOut { ping: "pong" } }
@@ -469,15 +521,13 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     }
 
     fn me(authorization: str) -> UserOut fails { http.Answered } {
-        let token = extract_bearer_or_401(authorization)?
-        let user = authenticate_bearer(token)?
+        let user = resolve_authenticated_user(authorization)?
         to_user_out(user)
     }
 
     fn update_me(authorization: str, raw: [u8], input: UpdateMeIn) -> UserOut fails { http.Answered } {
         heme.validate_or_422(input)?
-        let token = extract_bearer_or_401(authorization)?
-        let user = authenticate_bearer(token)?
+        let user = resolve_authenticated_user(authorization)?
         let (bd_present, bd_is_null) = raw_json_has_field(raw, "birth_date")?
         let next_birth: Option<str> = if bd_present && !bd_is_null {
             validate_birth_date_opt(input.birth_date)?
@@ -532,8 +582,7 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         input: AdminUpdateUserIn,
     ) -> AdminUserOut fails { http.Answered } {
         heme.validate_or_422(input)?
-        let token = extract_bearer_or_401(authorization)?
-        let actor = authenticate_bearer(token)?
+        let actor = resolve_authenticated_user(authorization)?
         if user_id == actor.id {
             if input.is_active == .Some(false)
                 || input.is_staff == .Some(false)
@@ -601,8 +650,7 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     }
 
     fn admin_delete_user(authorization: str, user_id: str) -> () fails { http.Answered } {
-        let token = extract_bearer_or_401(authorization)?
-        let actor = authenticate_bearer(token)?
+        let actor = resolve_authenticated_user(authorization)?
         if user_id == actor.id {
             fail_api<()>(400u16, "SELF_DELETE_NOT_ALLOWED", "Administrators cannot delete their own account.")?
         }

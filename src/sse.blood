@@ -1,0 +1,172 @@
+/// Server-Sent Events (SSE) builders, `Last-Event-ID` helper, and `http.SseWriter` JSON
+/// wrapper built directly on Blood's `http` WHATWG §9.2.6 encoder/parser.
+namespace heme
+
+/// Buffered WHATWG §9.2.6 Server-Sent Events builder producing `text/event-stream`
+/// `http.Response` values (for `@derive(http.Api)` / `http.App` handlers) or raw bytes
+/// (for `http.StreamApp`).
+pub struct SseStream {
+    priv buf: std.bytes.Bytes
+    priv extra_headers: Vec<HttpHeader>
+}
+
+/// Creates a new empty [[SseStream]].
+pub fn SseStream.new() -> SseStream {
+    SseStream { buf: std.bytes.Bytes.new(), extra_headers: [] }
+}
+
+/// Appends an unnamed `data:` event to `s`.
+pub fn SseStream.push_data(mut s: SseStream, data: str) {
+    http.write_sse_event(mut s.buf, .None, .None, data, .None)
+}
+
+/// Appends a named event with `data` to `s`.
+pub fn SseStream.push_event(mut s: SseStream, event: str, data: str) {
+    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
+    http.write_sse_event(mut s.buf, ev, .None, data, .None)
+}
+
+/// Appends a named event with `id` and `data` to `s`.
+pub fn SseStream.push_event_with_id(mut s: SseStream, id: str, event: str, data: str) {
+    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
+    http.write_sse_event(mut s.buf, ev, .Some(id.clone()), data, .None)
+}
+
+/// Appends a named event whose `data:` payload is `value` serialized as JSON.
+pub fn SseStream.push_json<T: std.Json>(mut s: SseStream, event: str, value: T) {
+    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
+    http.write_sse_event(mut s.buf, ev, .None, std.json.encode(value), .None)
+}
+
+/// Appends a named JSON event with an explicit SSE `id`.
+pub fn SseStream.push_json_with_id<T: std.Json>(mut s: SseStream, id: str, event: str, value: T) {
+    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
+    http.write_sse_event(mut s.buf, ev, .Some(id.clone()), std.json.encode(value), .None)
+}
+
+/// Appends an SSE `retry:` directive frame (in milliseconds).
+pub fn SseStream.push_retry(mut s: SseStream, retry_ms: u64) {
+    let ms_txt = "${retry_ms}"
+    s.buf.push_str("retry: ")
+    s.buf.push_str(ms_txt)
+    s.buf.push_str("\n\n")
+}
+
+/// Appends a sanitized SSE comment frame (e.g., keep-alive ping), splitting CR/LF safely.
+pub fn SseStream.push_comment(mut s: SseStream, text: str) {
+    let normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for line in normalized.split("\n") {
+        s.buf.push_str(": ")
+        s.buf.push_str(line)
+        s.buf.push_byte('\n')
+    }
+    s.buf.push_byte('\n')
+}
+
+/// Fluent builder variant appending an unnamed `data:` event.
+pub fn SseStream.data(move s: SseStream, data: str) -> SseStream {
+    s.push_data(data)
+    s
+}
+
+/// Fluent builder variant appending a named event.
+pub fn SseStream.event(move s: SseStream, event: str, data: str) -> SseStream {
+    s.push_event(event, data)
+    s
+}
+
+/// Fluent builder variant appending a named event with `id`.
+pub fn SseStream.event_with_id(move s: SseStream, id: str, event: str, data: str) -> SseStream {
+    s.push_event_with_id(id, event, data)
+    s
+}
+
+/// Fluent builder variant appending a JSON event.
+pub fn SseStream.json<T: std.Json>(move s: SseStream, event: str, value: T) -> SseStream {
+    s.push_json(event, value)
+    s
+}
+
+/// Fluent builder variant appending a JSON event with `id`.
+pub fn SseStream.json_with_id<T: std.Json>(move s: SseStream, id: str, event: str, value: T) -> SseStream {
+    s.push_json_with_id(id, event, value)
+    s
+}
+
+/// Fluent builder variant appending a `retry:` directive.
+pub fn SseStream.retry(move s: SseStream, retry_ms: u64) -> SseStream {
+    s.push_retry(retry_ms)
+    s
+}
+
+/// Fluent builder variant appending a sanitized comment frame.
+pub fn SseStream.comment(move s: SseStream, text: str) -> SseStream {
+    s.push_comment(text)
+    s
+}
+
+/// Attaches an extra HTTP response header onto the SSE response.
+pub fn SseStream.with_header(move s: SseStream, name: str, value: str) -> SseStream {
+    s.extra_headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    s
+}
+
+/// Borrows the current encoded SSE wire bytes.
+pub fn SseStream.as_bytes(s: SseStream) -> [u8] from { s } {
+    s.buf.view_of()
+}
+
+/// Consumes `s` and returns its encoded SSE wire bytes.
+pub fn SseStream.into_bytes(move s: SseStream) -> std.bytes.Bytes {
+    s.buf
+}
+
+/// Consumes `s` and builds a `200 OK` `text/event-stream` `http.Response`
+/// (with `Cache-Control: no-cache` and `X-Accel-Buffering: no`).
+pub fn SseStream.to_response(move s: SseStream) -> http.Response {
+    let body_str = s.buf.into_str_lossy()
+    let resp = http.Response.text(200u16, move body_str)
+        .with_content_type("text/event-stream; charset=utf-8")
+        .with_header("Cache-Control", "no-cache")
+        .with_header("X-Accel-Buffering", "no")
+    for h in s.extra_headers {
+        resp = resp.with_added_header(h.name, h.value)
+    }
+    resp
+}
+
+/// Writes a typed JSON event onto a live `http.SseWriter` (for `http.StreamApp`).
+pub fn sse_write_json<T: std.Json>(
+    w: http.SseWriter,
+    mut tx: std.bytes.Bytes,
+    event: str,
+    id: str,
+    value: T,
+) {
+    w.event(mut tx, event, id, std.json.encode(value))
+}
+
+/// Extracts a trimmed `Last-Event-ID` header from `req` for SSE stream resumption.
+pub fn last_event_id(req: http.Request) -> Option<str> {
+    let .Some(raw) = req.header("Last-Event-ID") else {
+        return .None
+    }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed) }
+}
+
+/// Parses a complete `text/event-stream` payload into `http.SseEvent` items using `http.SseParser`.
+pub fn parse_sse_events(raw: str) -> Vec<http.SseEvent> fails { http.BadReply } {
+    let parser = http.SseParser.new()
+    let bytes = std.bytes.of_str(raw)
+    let slice = bytes.view_of()
+    let at: u64 = 0u64
+    let out: Vec<http.SseEvent> = []
+    loop {
+        let .Some(ev) = parser.step(slice, mut at)? else {
+            break
+        }
+        out.push(ev)
+    }
+    out
+}

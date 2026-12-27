@@ -1,0 +1,90 @@
+/// Unit and loopback tests for `SseStream`, `parse_sse_events`, `last_event_id`,
+/// `CompressApp` SSE bypass, and OpenAPI `text/event-stream` generation.
+namespace heme
+
+@derive(std.Json, Eq, Show, Schema)
+priv struct StreamTokenEvent {
+    pub seq: u64
+    pub token: str
+}
+
+@derive(http.Api)
+priv service TestSseApi {
+    @http.get(path: "/events", status: 200, public: true)
+    @http.headers(last_event_id_hdr: "Last-Event-ID")
+    fn stream(last_event_id_hdr: Option<str>) -> () fails { http.Answered }
+}
+
+priv layer TestSseLive: TestSseApi {
+    fn stream(last_event_id_hdr: Option<str>) -> () fails { http.Answered } {
+        let start_seq: u64 = match last_event_id_hdr {
+            .Some(raw) => (try std.num.parse_u64(raw.trim())).ok() ?? 0u64,
+            .None => 0u64,
+        }
+        let s = SseStream.new()
+            .comment("keepalive\nline2")
+            .retry(1500u64)
+            .json_with_id("${start_seq + 1u64}", "token", StreamTokenEvent {
+                seq: start_seq + 1u64,
+                token: "hello",
+            })
+            .event_with_id("${start_seq + 2u64}", "done", "ok")
+            .with_header("X-Stream-Mode", "sse")
+        fail http.Answered { answer: s.to_response() }
+    }
+}
+
+test "SseStream builds compliant text/event-stream responses and skips gzip compression" {
+    provide {
+        TestSseLive,
+        TestSseApi.Http.App,
+        CompressApp(CompressConfig { min_bytes: 16u64, level: 6u8 }),
+    } {
+        let resp = http.call(
+            .Get,
+            "/events",
+            "Accept-Encoding: gzip\r\nLast-Event-ID: 4\r\n",
+        )
+        assert resp.status == 200u16
+        assert resp.content_type.starts_with("text/event-stream")
+        assert resp.header("Cache-Control") == .Some("no-cache")
+        assert resp.header("X-Accel-Buffering") == .Some("no")
+        assert resp.header("X-Stream-Mode") == .Some("sse")
+        // SSE responses must never be gzip-buffered by CompressApp.
+        assert resp.header("Content-Encoding") is .None
+
+        let raw = std.text.from_utf8_slice(resp.body.as_bytes())?
+        let events = parse_sse_events(raw)?
+        assert events.len() == 2u64
+        assert events[0u64].id == "5"
+        assert events[0u64].event == "token"
+        assert events[0u64].data.contains("\"token\":\"hello\"")
+        assert events[1u64].id == "6"
+        assert events[1u64].event == "done"
+        assert events[1u64].data == "ok"
+    }
+}
+
+test "SseStream neutralizes CRLF injection in event and id fields" {
+    let s = SseStream.new()
+        .event_with_id("1\r\nid: forged", "msg\r\ndata: injected", "line1\r\nline2")
+    let raw = std.text.from_utf8_slice(s.as_bytes())?
+    let events = parse_sse_events(raw)?
+    assert events.len() == 1u64
+    assert events[0u64].data == "line1\nline2"
+}
+
+test "generate_openapi documents text/event-stream when OperationDoc.sse is true" {
+    let reg = SchemaRegistry.new()
+    let docs: Vec<OperationDoc> = [
+        OperationDoc {
+            operation: "stream",
+            summary: "Live SSE token stream",
+            sse: true,
+        },
+    ]
+    let raw = generate_openapi(TestSseApi.Http.contract(), OpenApiConfig { title: "SSE" }, reg, docs)
+    let doc = std.json.decode<std.json.Value>(raw)?
+    let sse_schema = doc.get("paths")?.get("/events")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("text/event-stream")?.get("schema")?
+    assert sse_schema.get("type")?.as_str() == .Some("string")
+}

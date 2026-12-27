@@ -19,7 +19,8 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 - **Declarative typed routes** via `@derive(http.Api)`
 - **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`)
 - **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `date`, `nested`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
-- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CompressApp`, `CsrfApp`, `HmacAuthApp`, `bearer_token`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
+- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CompressApp`, `CsrfApp`, `HmacAuthApp`, `bearer_token`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
+- **Server-Sent Events (SSE)** via `SseStream`, `parse_sse_events`, `last_event_id`, `sse_write_json`, and `OperationDoc.sse` (`text/event-stream` in OpenAPI 3.1)
 - **Scalar API Reference** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, CSP (`connect_src`), and security headers
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 - **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC, and Scalar docs
@@ -40,11 +41,13 @@ heme/
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood
 │   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, BLAKE3 ETag/304, CORS)
-│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, Health, RateLimit, Timing/Log
+│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, ScopedAuthGuard, RateLimiter, Timing/Log
 │   ├── middleware_extra.blood   # ErrorHandler, BodyLimit, ETag, Compress (gzip), Csrf, HmacAuth
+│   ├── sse.blood                # SseStream, parse_sse_events, last_event_id, sse_write_json
 │   ├── middleware_tests.blood   # Unit and loopback tests for middlewares, HttpException, OpenAPI
 │   ├── middleware_extra_tests.blood
-│   └── verify_tests.blood       # pkg/verify property tests and Blood VM fuzz targets
+│   ├── sse_tests.blood
+│   └── verify_tests.blood       # pkg/verify property, stateful conformance/security matrix, and VM fuzz tests
 ├── scripts/
 │   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)
 └── examples/

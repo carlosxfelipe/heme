@@ -296,6 +296,7 @@ priv fn is_precompressed_content_type(ct: str) -> bool {
         || low.starts_with("application/zip")
         || low.starts_with("application/wasm")
         || low.starts_with("font/woff2")
+        || low.starts_with("text/event-stream")
 }
 
 priv fn append_vary(move resp: http.Response, token: str) -> http.Response {

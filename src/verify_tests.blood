@@ -442,3 +442,312 @@ test "formal conformance: real RateLimiter matches verified model across all sta
     }
     sp.conform(g, mut sut, .{ name: "heme_rl_sut" })
 }
+
+// ── Exhaustive Security Middleware Policy Matrix (Auth + CORS + Mutations + Conformance) ────
+
+@derive(Eq, Hash, Copy, Show)
+priv enum SecBug { None, SkipRoleCheck, AllowEvilOrigin, WildcardWithCreds }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum SecPath { Public, Protected, Admin }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum SecOrigin { None, Allowed, Evil }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum SecAuth { None, Invalid, User, Admin }
+
+@derive(Eq, Hash, Copy, Show)
+priv enum SecMethod { Get, Options }
+
+@derive(Eq, Hash, Copy, Show)
+priv struct SecState {
+    pub evaluated: bool
+    pub method: SecMethod
+    pub path: SecPath
+    pub origin: SecOrigin
+    pub auth: SecAuth
+    pub status: u16
+    pub acao_wildcard: bool
+    pub acao_evil: bool
+    pub allow_creds: bool
+    pub handler_ran: bool
+}
+
+@derive(Copy)
+priv struct SecModel {
+    pub bug: SecBug
+}
+
+priv fn sec_eval(m: SecModel, method: SecMethod, path: SecPath, origin: SecOrigin, auth: SecAuth) -> SecState {
+    let is_preflight = method == .Options
+    let is_allowed_origin = origin == .Allowed || (origin == .Evil && m.bug == .AllowEvilOrigin)
+    let allow_creds = is_allowed_origin || m.bug == .WildcardWithCreds
+    if is_preflight {
+        let wild = origin == .None && m.bug == .WildcardWithCreds
+        let pre_status = if origin == .None { 405u16 } else { 204u16 }
+        return SecState {
+            evaluated: true,
+            method,
+            path,
+            origin,
+            auth,
+            status: pre_status,
+            acao_wildcard: wild,
+            acao_evil: origin == .Evil && m.bug == .AllowEvilOrigin,
+            allow_creds: if wild { true } else { is_allowed_origin },
+            handler_ran: false,
+        }
+    }
+    let authed = auth == .User || auth == .Admin
+    let admin_ok = auth == .Admin || m.bug == .SkipRoleCheck
+    let status = match path {
+        .Public => 200u16,
+        .Protected => if authed { 200u16 } else { 401u16 },
+        .Admin => if !authed { 401u16 } else if admin_ok { 200u16 } else { 403u16 },
+    }
+    let wild = origin == .None && m.bug == .WildcardWithCreds
+    SecState {
+        evaluated: true,
+        method,
+        path,
+        origin,
+        auth,
+        status,
+        acao_wildcard: wild,
+        acao_evil: origin == .Evil && m.bug == .AllowEvilOrigin,
+        allow_creds: if wild { allow_creds } else { is_allowed_origin },
+        handler_ran: status == 200u16,
+    }
+}
+
+priv fn sec_act_list() -> Vec<(SecMethod, SecPath, SecOrigin, SecAuth)> {
+    let methods: [SecMethod; 2] = [.Get, .Options]
+    let paths: [SecPath; 3] = [.Public, .Protected, .Admin]
+    let origins: [SecOrigin; 3] = [.None, .Allowed, .Evil]
+    let auths: [SecAuth; 4] = [.None, .Invalid, .User, .Admin]
+    let out: Vec<(SecMethod, SecPath, SecOrigin, SecAuth)> = []
+    for mi in 0u64..2u64 {
+        for pi in 0u64..3u64 {
+            for oi in 0u64..3u64 {
+                for ai in 0u64..4u64 {
+                    out.push((methods[mi], paths[pi], origins[oi], auths[ai]))
+                }
+            }
+        }
+    }
+    out
+}
+
+impl verify.Model<SecState, (SecMethod, SecPath, SecOrigin, SecAuth)> for SecModel {
+    fn init(_m: Self, mut out: Vec<SecState>) {
+        out.push(SecState {
+            evaluated: false,
+            method: .Get,
+            path: .Public,
+            origin: .None,
+            auth: .None,
+            status: 0u16,
+            acao_wildcard: false,
+            acao_evil: false,
+            allow_creds: false,
+            handler_ran: false,
+        })
+    }
+
+    fn actions(_m: Self, s: SecState, mut out: Vec<(SecMethod, SecPath, SecOrigin, SecAuth)>) {
+        if s.evaluated { return }
+        for a in sec_act_list() {
+            out.push(a)
+        }
+    }
+
+    fn step(m: Self, s: SecState, a: (SecMethod, SecPath, SecOrigin, SecAuth)) -> Option<SecState> {
+        if s.evaluated { return .None }
+        .Some(sec_eval(m, a.0, a.1, a.2, a.3))
+    }
+
+    fn check(_m: Self, s: SecState, mut broken: Vec<verify.FailureId>) {
+        if !s.evaluated { return }
+        if s.path == .Protected && s.handler_ran && (s.auth == .None || s.auth == .Invalid) {
+            broken.push(verify.FailureId.invariant("security", .Custom("unauthenticated-protected-access")))
+        }
+        if s.path == .Admin && s.handler_ran && s.auth != .Admin {
+            broken.push(verify.FailureId.invariant("security", .Custom("non-admin-access")))
+        }
+        if s.acao_evil {
+            broken.push(verify.FailureId.invariant("security", .Custom("evil-origin-allowed")))
+        }
+        if s.acao_wildcard && s.allow_creds {
+            broken.push(verify.FailureId.invariant("security", .Custom("wildcard-with-credentials")))
+        }
+    }
+}
+
+impl verify.Named<(SecMethod, SecPath, SecOrigin, SecAuth)> for SecModel {
+    fn action_name(_m: Self, a: (SecMethod, SecPath, SecOrigin, SecAuth)) -> str {
+        let m = if a.0 == .Get { "GET" } else { "OPTIONS" }
+        let p = match a.1 { .Public => "/public", .Protected => "/protected", .Admin => "/admin" }
+        "${m} ${p}"
+    }
+}
+
+priv fn sec_explore(bug: SecBug) -> verify.Proof<(SecMethod, SecPath, SecOrigin, SecAuth)> {
+    verify.spec<SecModel, SecState, (SecMethod, SecPath, SecOrigin, SecAuth)>(SecModel { bug })
+        .try_explore(.{ name: "heme_security_policy", max_states: .Some(10_000u64) })
+        .verdict
+}
+
+test "formal proof: exhaustive auth and cors security matrix holds and catches mutants" {
+    sec_explore(.None).assert_proved()
+    verify.assert_all_break([
+        verify.breaks("skip role check", sec_explore(.SkipRoleCheck), .{}),
+        verify.breaks("allow evil origin", sec_explore(.AllowEvilOrigin), .{}),
+        verify.breaks("wildcard with credentials", sec_explore(.WildcardWithCreds), .{}),
+    ])
+}
+
+@derive(http.Api)
+priv service SecMatrixApi {
+    @http.get(path: "/public", public: true)
+    fn pub_ep() -> str
+
+    @http.get(path: "/protected")
+    fn prot_ep() -> str fails { http.Answered }
+
+    @http.get(path: "/admin")
+    fn admin_ep() -> str fails { http.Answered }
+}
+
+priv fn release_hits(move a: std.sync.Shared<std.sync.Atomic<u64>>) {
+    std.sync.Shared.release_atomic(move a)
+}
+
+priv fn bump_hits(hits: std.sync.Shared<std.sync.Atomic<u64>>) {
+    let _ = std.sync.Shared.with(hits, { a => a.fetch_add(1u64, std.sync.Ordering.Relaxed) })
+}
+
+priv layer SecMatrixLive(move hits: std.sync.Shared<std.sync.Atomic<u64>>): SecMatrixApi needs { CurrentPrincipal } {
+    defer release_hits(move hits)
+
+    fn pub_ep() -> str {
+        bump_hits(hits)
+        "pub"
+    }
+
+    fn prot_ep() -> str fails { http.Answered } {
+        let _ = CurrentPrincipal.require()?
+        bump_hits(hits)
+        "ok"
+    }
+
+    fn admin_ep() -> str fails { http.Answered } {
+        let _ = CurrentPrincipal.require_role("admin")?
+        bump_hits(hits)
+        "admin"
+    }
+}
+
+priv layer SecMatrixGuard: ScopedAuthGuard {
+    fn check_request(req: http.Request) -> AuthCheckResult {
+        if req.match_status != 200u16 || req.method() is .Options {
+            return .Allow(.None)
+        }
+        let path = match (try std.text.from_utf8_slice(req.path())) {
+            .Ok(s) => s,
+            .Err(_) => "",
+        }
+        if path == "/public" {
+            return .Allow(.None)
+        }
+        match bearer_token(req) {
+            .Some("tok-user") => .Allow(.Some(Principal { id: "bob", roles: ["user"] })),
+            .Some("tok-admin") => .Allow(.Some(Principal { id: "alice", roles: ["admin"] })),
+            _ => .Reject(HttpException { status_code: 401u16, detail: "Unauthorized" }.to_response()),
+        }
+    }
+}
+
+test "formal conformance: stacked ScopedAuthGuardApp + CorsApp + ErrorHandlerApp satisfy 72-case matrix" {
+    let hits = std.sync.Shared.new_atomic<u64>(0u64)
+    defer std.sync.Shared.release_atomic(move hits)
+
+    let cors_cfg = http.CorsConfig {
+        allow_origins: ["https://app.example.com"],
+        allow_methods: "GET, OPTIONS",
+        allow_headers: "Authorization, Content-Type",
+        allow_credentials: true,
+    }
+    let hits_layer = hits.share()
+
+    provide {
+        CurrentPrincipalMemory,
+        SecMatrixLive(move hits_layer),
+        SecMatrixApi.Http.App,
+        SecMatrixGuard,
+        ScopedAuthGuardApp,
+        CorsApp(cors_cfg),
+        ErrorHandlerApp(ErrorHandlerConfig {}),
+    } {
+        for act in sec_act_list() {
+            let (method, path, origin, auth) = act
+            let p_str = match path {
+                .Public => "/public",
+                .Protected => "/protected",
+                .Admin => "/admin",
+            }
+            let hdrs = ""
+            match origin {
+                .Allowed => hdrs.push("Origin: https://app.example.com\r\n"),
+                .Evil => hdrs.push("Origin: https://evil.example.com\r\n"),
+                .None => {},
+            }
+            match auth {
+                .Invalid => hdrs.push("Authorization: Bearer bad-token\r\n"),
+                .User => hdrs.push("Authorization: Bearer tok-user\r\n"),
+                .Admin => hdrs.push("Authorization: Bearer tok-admin\r\n"),
+                .None => {},
+            }
+            let before_hits = std.sync.Shared.with(hits, { a => a.load(std.sync.Ordering.Relaxed) })
+            let resp = if method == .Options {
+                http.call(.Options, p_str, hdrs)
+            } else {
+                http.call(.Get, p_str, hdrs)
+            }
+            let after_hits = std.sync.Shared.with(hits, { a => a.load(std.sync.Ordering.Relaxed) })
+            let handler_ran = after_hits > before_hits
+
+            let acao = resp.header("Access-Control-Allow-Origin")
+            let creds = resp.header("Access-Control-Allow-Credentials")
+            assert !(acao == .Some("*") && creds == .Some("true"))
+            assert acao != .Some("https://evil.example.com")
+
+            if method == .Options {
+                assert !handler_ran
+                if origin == .Allowed {
+                    assert resp.status == 204u16
+                    assert acao == .Some("https://app.example.com")
+                    assert creds == .Some("true")
+                } else if origin == .Evil {
+                    assert resp.status == 204u16
+                    assert acao is .None
+                } else {
+                    assert resp.status == 405u16
+                    assert acao is .None
+                }
+            } else if path == .Protected && (auth == .None || auth == .Invalid) {
+                assert resp.status == 401u16
+                assert !handler_ran
+            } else if path == .Admin && (auth == .None || auth == .Invalid) {
+                assert resp.status == 401u16
+                assert !handler_ran
+            } else if path == .Admin && auth == .User {
+                assert resp.status == 403u16
+                assert !handler_ran
+            } else {
+                assert resp.status == 200u16
+                assert handler_ran
+            }
+        }
+    }
+}

@@ -29,6 +29,7 @@ pub struct OperationDoc {
     pub tags: Vec<str> = []
     pub deprecated: bool = false
     pub secured: bool = false
+    pub sse: bool = false
     pub errors: Vec<ApiErrorDoc> = []
 }
 
@@ -423,7 +424,19 @@ priv fn oapi_build_operation(
     let ok_resp = std.json.object()
     ok_resp.push("description", oapi_str(oapi_status_reason(ep.status)))
     let resp_ty = ep.response_type.trim()
-    if !resp_ty.is_empty() && resp_ty != "()" && resp_ty != "With<()>" {
+    let is_sse = doc_override is .Some(d) && d.sse
+    if is_sse {
+        let media = std.json.object()
+        let sse_schema = if !resp_ty.is_empty() && resp_ty != "()" && resp_ty != "With<()>" {
+            oapi_schema_for_type(resp_ty, schemas)
+        } else {
+            oapi_schema_for_type("str", schemas)
+        }
+        media.push("schema", sse_schema)
+        let content = std.json.object()
+        content.push("text/event-stream", std.json.ObjectBuilder.finish(move media))
+        ok_resp.push("content", std.json.ObjectBuilder.finish(move content))
+    } else if !resp_ty.is_empty() && resp_ty != "()" && resp_ty != "With<()>" {
         let media = std.json.object()
         media.push("schema", oapi_schema_for_type(resp_ty, schemas))
         let content = std.json.object()

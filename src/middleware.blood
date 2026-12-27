@@ -71,6 +71,134 @@ pub layer AuthGuardApp: http.App needs { http.App, AuthGuard } {
     }
 }
 
+/// Authenticated caller identity populated by [[ScopedAuthGuardApp]] for downstream handlers.
+@derive(Eq, Show, std.Json)
+pub struct Principal {
+    pub id: str
+    pub roles: Vec<str> = []
+    pub scopes: Vec<str> = []
+}
+
+/// Returns `true` if `p` carries `role`.
+pub fn Principal.has_role(p: Principal, role: str) -> bool {
+    for r in p.roles {
+        if r == role { return true }
+    }
+    false
+}
+
+/// Returns `true` if `p` carries `scope`.
+pub fn Principal.has_scope(p: Principal, scope: str) -> bool {
+    for s in p.scopes {
+        if s == scope { return true }
+    }
+    false
+}
+
+/// Outcome returned by [[ScopedAuthGuard.check_request]].
+pub enum AuthCheckResult {
+    Allow(Option<Principal>),
+    Reject(http.Response),
+}
+
+/// Request-level authentication/authorization hook returning either an optional [[Principal]]
+/// or an immediate rejection `http.Response`.
+pub service ScopedAuthGuard {
+    fn check_request(req: http.Request) -> AuthCheckResult
+}
+
+/// Request-scoped authenticated caller context populated by [[ScopedAuthGuardApp]].
+pub service CurrentPrincipal {
+    fn get() -> Option<Principal>
+    fn require() -> Principal fails { http.Answered }
+    fn require_role(role: str) -> Principal fails { http.Answered }
+}
+
+/// Write-side slot for [[CurrentPrincipal]] managed by [[ScopedAuthGuardApp]].
+pub service CurrentPrincipalSlot {
+    fn set(p: Option<Principal>)
+}
+
+priv fn new_principal_box() -> std.sync.Shared<std.sync.Mutex<Option<Principal>>> {
+    std.sync.Shared.new_mutex<Option<Principal>>(.None)
+}
+
+priv fn release_principal_box(move b: std.sync.Shared<std.sync.Mutex<Option<Principal>>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
+/// In-memory [[CurrentPrincipal]] and [[CurrentPrincipalSlot]] layer safe for synchronous `http.App` handlers.
+pub layer CurrentPrincipalMemory: CurrentPrincipal, CurrentPrincipalSlot {
+    let slot: std.sync.Shared<std.sync.Mutex<Option<Principal>>> = new_principal_box()
+    defer release_principal_box(move slot)
+
+    fn set(p: Option<Principal>) {
+        std.sync.Shared.with_mutex(slot, { mut cur =>
+            cur = p.clone()
+        })
+    }
+
+    fn get() -> Option<Principal> {
+        std.sync.Shared.with_mutex(slot, { cur => cur.clone() })
+    }
+
+    fn require() -> Principal fails { http.Answered } {
+        let .Some(p) = std.sync.Shared.with_mutex(slot, { cur => cur.clone() }) else {
+            fail http.Answered {
+                answer: HttpException { status_code: 401u16, detail: "Authentication required" }.to_response(),
+            }
+        }
+        p
+    }
+
+    fn require_role(role: str) -> Principal fails { http.Answered } {
+        let .Some(p) = std.sync.Shared.with_mutex(slot, { cur => cur.clone() }) else {
+            fail http.Answered {
+                answer: HttpException { status_code: 401u16, detail: "Authentication required" }.to_response(),
+            }
+        }
+        if !p.has_role(role) {
+            fail http.Answered {
+                answer: HttpException { status_code: 403u16, detail: "Missing required role: ${role}" }.to_response(),
+            }
+        }
+        p
+    }
+}
+
+/// Fixed-user [[CurrentPrincipal]] layer for offline unit tests.
+pub layer CurrentPrincipalFixed(principal: Principal): CurrentPrincipal {
+    fn get() -> Option<Principal> { .Some(principal.clone()) }
+
+    fn require() -> Principal fails { http.Answered } { principal.clone() }
+
+    fn require_role(role: str) -> Principal fails { http.Answered } {
+        if !principal.has_role(role) {
+            raise_http<Principal>(403u16, "Missing required role: ${role}")?
+        }
+        principal.clone()
+    }
+}
+
+/// Middleware layer running [[ScopedAuthGuard.check_request]], populating [[CurrentPrincipal]]
+/// for the duration of the inner `http.App.handle`, and clearing it via `defer`.
+pub layer ScopedAuthGuardApp: http.App needs { http.App, ScopedAuthGuard, CurrentPrincipalSlot } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match ScopedAuthGuard.check_request(req) {
+            .Reject(resp) => resp,
+            .Allow(principal) => {
+                CurrentPrincipalSlot.set(principal)
+                defer CurrentPrincipalSlot.set(.None)
+                http.App.handle(mut req)
+            },
+        }
+    }
+}
+
 /// Middleware layer enforcing CORS policy via `http.CorsConfig` (FastAPI `CORSMiddleware` style).
 pub layer CorsApp(config: http.CorsConfig): http.App needs { http.App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
