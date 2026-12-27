@@ -47,7 +47,7 @@
   }
 
   function setTitle(part) {
-    document.title = part ? part + " — Painel Administrativo" : "Painel Administrativo";
+    document.title = part ? part + " — Admin Panel" : "Admin Panel";
   }
 
   function setBreadcrumbs(html) {
@@ -74,7 +74,7 @@
   }
 
   function initThemeToggle() {
-    var labels = { auto: "Sistema", light: "Claro", dark: "Escuro" };
+    var labels = { auto: "System", light: "Light", dark: "Dark" };
 
     function setTheme(mode) {
       if (mode !== "light" && mode !== "dark" && mode !== "auto") {
@@ -83,7 +83,7 @@
       document.documentElement.dataset.theme = mode;
       localStorage.setItem("theme", mode);
       if (themeBtn) {
-        var text = "Alternar tema (atual: " + labels[mode] + ")";
+        var text = "Toggle theme (current: " + labels[mode] + ")";
         themeBtn.setAttribute("title", text);
         themeBtn.setAttribute("aria-label", text);
       }
@@ -117,12 +117,12 @@
     }
     navEl.hidden = false;
     navEl.innerHTML =
-      '<span class="panel-user-label">Conectado como <strong>' +
+      '<span class="panel-user-label">Signed in as <strong>' +
       esc(state.currentUser.email) +
       "</strong></span>" +
-      '<a href="#/users/">Usuários</a>' +
-      '<a href="/api/v1/docs">Docs API</a>' +
-      '<button type="button" id="panel-logout-btn">Sair</button>';
+      '<a href="#/users/">Users</a>' +
+      '<a href="/api/v1/docs">API Docs</a>' +
+      '<button type="button" id="panel-logout-btn">Log out</button>';
 
     var logoutBtn = document.getElementById("panel-logout-btn");
     if (logoutBtn) {
@@ -234,11 +234,11 @@
       return n < 10 ? "0" + n : String(n);
     };
     return (
-      pad(d.getDate()) +
-      "/" +
-      pad(d.getMonth() + 1) +
-      "/" +
       d.getFullYear() +
+      "-" +
+      pad(d.getMonth() + 1) +
+      "-" +
+      pad(d.getDate()) +
       " " +
       pad(d.getHours()) +
       ":" +
@@ -308,28 +308,28 @@
   function renderLogin(nextTarget, prefillEmail, formError) {
     state.currentUser = null;
     renderHeaderNav();
-    setTitle("Entrar");
+    setTitle("Sign in");
     setBreadcrumbs("");
     renderFlashes();
 
     contentEl.innerHTML =
       '<div style="max-width: 400px; margin: 48px auto;">' +
       '  <div class="card">' +
-      '    <div class="card-header">Acesso Administrativo</div>' +
+      '    <div class="card-header">Admin Sign In</div>' +
       '    <div class="card-body">' +
       (formError
         ? '      <ul class="errorlist" style="margin-bottom: 12px;"><li>' + esc(formError) + "</li></ul>"
         : "") +
       '      <form id="panel-login-form" novalidate>' +
       '        <div class="field">' +
-      '          <label for="id_email">E-mail</label>' +
+      '          <label for="id_email">Email</label>' +
       '          <input id="id_email" type="email" name="email" value="' + esc(prefillEmail || "") + '" placeholder="admin@example.com" autocomplete="email" required />' +
       "        </div>" +
       '        <div class="field">' +
-      '          <label for="id_password">Senha</label>' +
+      '          <label for="id_password">Password</label>' +
       '          <input id="id_password" type="password" name="password" autocomplete="current-password" required />' +
       "        </div>" +
-      '        <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 6px;">Entrar</button>' +
+      '        <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 6px;">Sign in</button>' +
       "      </form>" +
       "    </div>" +
       "  </div>" +
@@ -341,7 +341,7 @@
       var email = (document.getElementById("id_email").value || "").trim();
       var password = document.getElementById("id_password").value || "";
       if (!email || !password) {
-        renderLogin(nextTarget, email, "E-mail ou senha inválidos.");
+        renderLogin(nextTarget, email, "Invalid email or password.");
         return;
       }
       var res = await rawFetch("/api/v1/auth/login", {
@@ -350,7 +350,7 @@
         body: JSON.stringify({ email: email, password: password }),
       });
       if (!res.ok || !res.data || !res.data.access) {
-        renderLogin(nextTarget, email, "E-mail ou senha inválidos.");
+        renderLogin(nextTarget, email, "Invalid email or password.");
         return;
       }
       saveTokens(res.data.access, res.data.refresh || "");
@@ -364,21 +364,21 @@
   function renderForbidden(user) {
     state.currentUser = null;
     renderHeaderNav();
-    setTitle("Acesso negado");
+    setTitle("Access denied");
     setBreadcrumbs("");
     renderFlashes();
 
     contentEl.innerHTML =
       '<div style="max-width: 520px; margin: 48px auto;">' +
       '  <div class="card">' +
-      '    <div class="card-header">Acesso restrito</div>' +
+      '    <div class="card-header">Restricted access</div>' +
       '    <div class="card-body">' +
       '      <p style="margin-top: 0;">' +
-      "        Sua conta (<strong>" + esc(user ? user.email : "") + "</strong>) não possui permissão de equipe ou superusuário para acessar este painel." +
+      "        Your account (<strong>" + esc(user ? user.email : "") + "</strong>) does not have staff or superuser permissions to access this panel." +
       "      </p>" +
       '      <div class="actions-row">' +
-      '        <button type="button" id="forbidden-logout-btn" class="btn btn-primary">Sair e entrar com outra conta</button>' +
-      '        <a href="/api/v1/docs" class="btn btn-secondary">Ir para Docs API</a>' +
+      '        <button type="button" id="forbidden-logout-btn" class="btn btn-primary">Sign out and use another account</button>' +
+      '        <a href="/api/v1/docs" class="btn btn-secondary">Go to API Docs</a>' +
       "      </div>" +
       "    </div>" +
       "  </div>" +
@@ -401,9 +401,9 @@
 
   async function renderUserList(params) {
     renderHeaderNav();
-    setTitle("Usuários");
+    setTitle("Users");
     setBreadcrumbs(
-      '<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › Usuários</div>'
+      '<div class="panel-breadcrumbs"><a href="#/users/">Home</a> › Users</div>'
     );
     renderFlashes();
 
@@ -435,7 +435,7 @@
       return;
     }
     if (!res.ok || !res.data) {
-      contentEl.innerHTML = '<div class="card"><div class="card-body">Erro ao listar usuários.</div></div>';
+      contentEl.innerHTML = '<div class="card"><div class="card-body">Failed to load users.</div></div>';
       return;
     }
 
@@ -463,29 +463,29 @@
             '<td><a href="#/users/' + esc(u.id) + '/"><strong>' + esc(u.email) + "</strong></a></td>" +
             "<td>" + esc(u.name) + "</td>" +
             "<td>" +
-            (age !== null ? esc(age) + " anos" : '<span style="color: var(--dj-muted);">—</span>') +
+            (age !== null ? esc(age) + " yrs" : '<span style="color: var(--dj-muted);">—</span>') +
             "</td>" +
             "<td>" +
             (activeSessions > 0
-              ? '<span class="badge badge-info">' + esc(activeSessions) + " ativa(s)</span>"
+              ? '<span class="badge badge-info">' + esc(activeSessions) + " active</span>"
               : '<span class="badge badge-muted">0</span>') +
             "</td>" +
             "<td>" +
             (u.is_active
-              ? '<span class="badge badge-success">Ativo</span>'
-              : '<span class="badge badge-danger">Inativo</span>') +
+              ? '<span class="badge badge-success">Active</span>'
+              : '<span class="badge badge-danger">Inactive</span>') +
             "</td>" +
             "<td>" +
             (u.is_superuser
-              ? '<span class="badge badge-warning">Superusuário</span>'
+              ? '<span class="badge badge-warning">Superuser</span>'
               : u.is_staff
-              ? '<span class="badge badge-info">Equipe</span>'
-              : '<span class="badge badge-muted">Usuário</span>') +
+              ? '<span class="badge badge-info">Staff</span>'
+              : '<span class="badge badge-muted">User</span>') +
             "</td>" +
             "<td>" +
-            (lastLogin ? esc(lastLogin) : '<span style="color: var(--dj-muted);">Nunca</span>') +
+            (lastLogin ? esc(lastLogin) : '<span style="color: var(--dj-muted);">Never</span>') +
             "</td>" +
-            '<td><a href="#/users/' + esc(u.id) + '/" class="btn btn-secondary btn-sm">Gerenciar</a></td>' +
+            '<td><a href="#/users/' + esc(u.id) + '/" class="btn btn-secondary btn-sm">Manage</a></td>' +
             "</tr>"
           );
         })
@@ -493,7 +493,7 @@
     } else {
       rowsHtml =
         '<tr><td colspan="8" style="text-align: center; padding: 28px; color: var(--dj-muted);">' +
-        "Nenhum usuário encontrado com os filtros atuais." +
+        "No users found matching the current filters." +
         "</td></tr>";
     }
 
@@ -501,17 +501,17 @@
     if (totalPages > 1) {
       paginationHtml =
         '<div class="pagination">' +
-        "<span>Página " + esc(page) + " de " + esc(totalPages) + "</span>" +
+        "<span>Page " + esc(page) + " of " + esc(totalPages) + "</span>" +
         '<div class="pagination-links">' +
         (page > 1
           ? '<a class="btn btn-secondary btn-sm" href="' +
             esc(buildListHash(q, isActive, isStaff, isSuperuser, page - 1)) +
-            '">Anterior</a>'
+            '">Previous</a>'
           : "") +
         (page < totalPages
           ? '<a class="btn btn-secondary btn-sm" href="' +
             esc(buildListHash(q, isActive, isStaff, isSuperuser, page + 1)) +
-            '">Próxima</a>'
+            '">Next</a>'
           : "") +
         "</div>" +
         "</div>";
@@ -520,46 +520,46 @@
     contentEl.innerHTML =
       '<div class="page-header">' +
       "  <div>" +
-      '    <h1 class="page-title">Usuários</h1>' +
-      '    <p class="page-subtitle">' + esc(total) + " usuário(s) encontrado(s)</p>" +
+      '    <h1 class="page-title">Users</h1>' +
+      '    <p class="page-subtitle">' + esc(total) + " user(s) found</p>" +
       "  </div>" +
-      '  <a href="#/users/new/" class="btn btn-primary">+ Novo usuário</a>' +
+      '  <a href="#/users/new/" class="btn btn-primary">+ New user</a>' +
       "</div>" +
       '<div class="card">' +
-      '  <div class="card-header">Busca e filtros</div>' +
+      '  <div class="card-header">Search and filters</div>' +
       '  <div class="card-body">' +
       '    <form id="panel-filter-form" class="filter-form">' +
       '      <div class="field" style="margin-bottom: 0;">' +
-      '        <label for="id_q">Buscar (e-mail ou nome)</label>' +
-      '        <input id="id_q" type="text" name="q" value="' + esc(q) + '" placeholder="Ex.: maria@..." />' +
+      '        <label for="id_q">Search (email or name)</label>' +
+      '        <input id="id_q" type="text" name="q" value="' + esc(q) + '" placeholder="e.g. alice@..." />' +
       "      </div>" +
       '      <div class="field" style="margin-bottom: 0;">' +
-      '        <label for="id_is_active">Status da conta</label>' +
+      '        <label for="id_is_active">Account status</label>' +
       '        <select id="id_is_active" name="is_active">' +
-      '          <option value="">Todos</option>' +
-      '          <option value="true"' + (isActive === "true" ? " selected" : "") + ">Ativos</option>" +
-      '          <option value="false"' + (isActive === "false" ? " selected" : "") + ">Inativos</option>" +
+      '          <option value="">All</option>' +
+      '          <option value="true"' + (isActive === "true" ? " selected" : "") + ">Active</option>" +
+      '          <option value="false"' + (isActive === "false" ? " selected" : "") + ">Inactive</option>" +
       "        </select>" +
       "      </div>" +
       '      <div class="field" style="margin-bottom: 0;">' +
-      '        <label for="id_is_staff">Equipe (staff)</label>' +
+      '        <label for="id_is_staff">Staff</label>' +
       '        <select id="id_is_staff" name="is_staff">' +
-      '          <option value="">Todos</option>' +
-      '          <option value="true"' + (isStaff === "true" ? " selected" : "") + ">Sim</option>" +
-      '          <option value="false"' + (isStaff === "false" ? " selected" : "") + ">Não</option>" +
+      '          <option value="">All</option>' +
+      '          <option value="true"' + (isStaff === "true" ? " selected" : "") + ">Yes</option>" +
+      '          <option value="false"' + (isStaff === "false" ? " selected" : "") + ">No</option>" +
       "        </select>" +
       "      </div>" +
       '      <div class="field" style="margin-bottom: 0;">' +
-      '        <label for="id_is_superuser">Superusuário</label>' +
+      '        <label for="id_is_superuser">Superuser</label>' +
       '        <select id="id_is_superuser" name="is_superuser">' +
-      '          <option value="">Todos</option>' +
-      '          <option value="true"' + (isSuperuser === "true" ? " selected" : "") + ">Sim</option>" +
-      '          <option value="false"' + (isSuperuser === "false" ? " selected" : "") + ">Não</option>" +
+      '          <option value="">All</option>' +
+      '          <option value="true"' + (isSuperuser === "true" ? " selected" : "") + ">Yes</option>" +
+      '          <option value="false"' + (isSuperuser === "false" ? " selected" : "") + ">No</option>" +
       "        </select>" +
       "      </div>" +
       '      <div class="actions-row">' +
-      '        <button type="submit" class="btn btn-primary">Filtrar</button>' +
-      '        <a href="#/users/" class="btn btn-secondary">Limpar</a>' +
+      '        <button type="submit" class="btn btn-primary">Filter</button>' +
+      '        <a href="#/users/" class="btn btn-secondary">Clear</a>' +
       "      </div>" +
       "    </form>" +
       "  </div>" +
@@ -569,8 +569,8 @@
       "    <table>" +
       "      <thead>" +
       "        <tr>" +
-      "          <th>E-mail</th><th>Nome</th><th>Idade</th><th>Sessões JWT</th>" +
-      "          <th>Status</th><th>Permissões</th><th>Último login</th><th>Ações</th>" +
+      "          <th>Email</th><th>Name</th><th>Age</th><th>JWT Sessions</th>" +
+      "          <th>Status</th><th>Permissions</th><th>Last login</th><th>Actions</th>" +
       "        </tr>" +
       "      </thead>" +
       "      <tbody>" + rowsHtml + "</tbody>" +
@@ -593,9 +593,9 @@
     values = values || {};
     errors = errors || {};
     renderHeaderNav();
-    setTitle("Novo usuário");
+    setTitle("New user");
     setBreadcrumbs(
-      '<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › <a href="#/users/">Usuários</a> › Novo usuário</div>'
+      '<div class="panel-breadcrumbs"><a href="#/users/">Home</a> › <a href="#/users/">Users</a> › New user</div>'
     );
     renderFlashes();
 
@@ -606,13 +606,13 @@
     contentEl.innerHTML =
       '<div class="page-header">' +
       "  <div>" +
-      '    <h1 class="page-title">Novo usuário</h1>' +
-      '    <p class="page-subtitle">Cadastre uma nova conta diretamente pelo painel</p>' +
+      '    <h1 class="page-title">New user</h1>' +
+      '    <p class="page-subtitle">Create a new account directly from the admin panel</p>' +
       "  </div>" +
-      '  <a href="#/users/" class="btn btn-secondary">Voltar</a>' +
+      '  <a href="#/users/" class="btn btn-secondary">Back</a>' +
       "</div>" +
       '<div class="card">' +
-      '  <div class="card-header">Dados da conta</div>' +
+      '  <div class="card-header">Account details</div>' +
       '  <div class="card-body">' +
       (formError
         ? '    <ul class="errorlist" style="margin-bottom: 12px;"><li>' + esc(formError) + "</li></ul>"
@@ -620,35 +620,35 @@
       '    <form id="panel-create-form" novalidate>' +
       '      <div class="form-grid">' +
       '        <div class="field">' +
-      '          <label for="id_email">E-mail</label>' +
+      '          <label for="id_email">Email</label>' +
       '          <input id="id_email" type="email" name="email" value="' + esc(values.email || "") + '" required />' +
       errHtml("email") +
       "        </div>" +
       '        <div class="field">' +
-      '          <label for="id_name">Nome</label>' +
+      '          <label for="id_name">Name</label>' +
       '          <input id="id_name" type="text" name="name" value="' + esc(values.name || "") + '" required />' +
       errHtml("name") +
       "        </div>" +
       '        <div class="field">' +
-      '          <label for="id_birth_date">Data de nascimento</label>' +
+      '          <label for="id_birth_date">Birth date</label>' +
       '          <input id="id_birth_date" type="date" name="birth_date" value="' + esc(values.birth_date || "") + '" />' +
       errHtml("birth_date") +
       "        </div>" +
       '        <div class="field">' +
-      '          <label for="id_password1">Senha</label>' +
+      '          <label for="id_password1">Password</label>' +
       '          <input id="id_password1" type="password" name="password1" autocomplete="new-password" required />' +
       errHtml("password1") +
-      '          <span class="helptext">Mínimo 6 caracteres; não pode ser inteiramente numérica ou comum.</span>' +
+      '          <span class="helptext">Minimum 6 characters; cannot be entirely numeric or common.</span>' +
       "        </div>" +
       '        <div class="field">' +
-      '          <label for="id_password2">Confirmar senha</label>' +
+      '          <label for="id_password2">Confirm password</label>' +
       '          <input id="id_password2" type="password" name="password2" autocomplete="new-password" required />' +
       errHtml("password2") +
       "        </div>" +
       "      </div>" +
       '      <div class="actions-row" style="margin-top: 8px;">' +
-      '        <button type="submit" class="btn btn-primary">Criar usuário</button>' +
-      '        <a href="#/users/" class="btn btn-secondary">Cancelar</a>' +
+      '        <button type="submit" class="btn btn-primary">Create user</button>' +
+      '        <a href="#/users/" class="btn btn-secondary">Cancel</a>' +
       "      </div>" +
       "    </form>" +
       "  </div>" +
@@ -665,19 +665,19 @@
       var errs = {};
 
       if (!email || email.indexOf("@") < 1) {
-        errs.email = "Informe um endereço de e-mail válido.";
+        errs.email = "Provide a valid email address.";
       }
       if (!name || name.length < 2) {
-        errs.name = "Informe um nome com pelo menos 2 caracteres.";
+        errs.name = "Name must be at least 2 characters.";
       }
       if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
-        errs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+        errs.birth_date = "Provide a valid date (YYYY-MM-DD).";
       }
       if (!pass1 || pass1.length < 6) {
-        errs.password1 = "Mínimo 6 caracteres; não pode ser inteiramente numérica ou comum.";
+        errs.password1 = "Minimum 6 characters; cannot be entirely numeric or common.";
       }
       if (pass1 !== pass2) {
-        errs.password2 = "As duas senhas não conferem.";
+        errs.password2 = "Passwords do not match.";
       }
       if (Object.keys(errs).length) {
         renderUserCreate(nextVals, errs, "");
@@ -694,15 +694,15 @@
       });
       if (!res.ok) {
         var apiErrs = extractFieldErrors(res);
-        var msg = extractErrorDetail(res, "Erro ao criar usuário.");
+        var msg = extractErrorDetail(res, "Failed to create user.");
         if (res.status === 409) {
-          apiErrs.email = "Já existe um usuário com este e-mail.";
+          apiErrs.email = "A user with this email already exists.";
           msg = "";
         } else if (res.data && res.data.code === "WEAK_PASSWORD") {
           apiErrs.password1 = msg;
           msg = "";
         } else if (res.data && res.data.code === "VALIDATION_ERROR" && msg.indexOf("birth_date") >= 0) {
-          apiErrs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+          apiErrs.birth_date = "Provide a valid date (YYYY-MM-DD).";
           msg = "";
         } else if (apiErrs.password) {
           apiErrs.password1 = apiErrs.password;
@@ -712,7 +712,7 @@
         return;
       }
       var created = res.data && res.data.user;
-      addFlash("success", "Usuário " + (created ? created.email : email) + " criado com sucesso.");
+      addFlash("success", "User " + (created ? created.email : email) + " created successfully.");
       if (created && created.id) {
         navigate("#/users/" + encodeURIComponent(created.id) + "/");
       } else {
@@ -733,10 +733,10 @@
       return;
     }
     if (userRes.status === 404 || !userRes.ok || !userRes.data) {
-      setTitle("Usuário não encontrado");
-      setBreadcrumbs('<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › <a href="#/users/">Usuários</a></div>');
+      setTitle("User not found");
+      setBreadcrumbs('<div class="panel-breadcrumbs"><a href="#/users/">Home</a> › <a href="#/users/">Users</a></div>');
       renderFlashes();
-      contentEl.innerHTML = '<div class="card"><div class="card-body">Usuário não encontrado.</div></div>';
+      contentEl.innerHTML = '<div class="card"><div class="card-body">User not found.</div></div>';
       return;
     }
 
@@ -758,7 +758,7 @@
 
     setTitle(target.email);
     setBreadcrumbs(
-      '<div class="panel-breadcrumbs"><a href="#/users/">Início</a> › <a href="#/users/">Usuários</a> › ' +
+      '<div class="panel-breadcrumbs"><a href="#/users/">Home</a> › <a href="#/users/">Users</a> › ' +
         esc(target.email) +
         "</div>"
     );
@@ -768,10 +768,10 @@
       ? tokens
           .map(function (t) {
             var badge = t.is_revoked
-              ? '<span class="badge badge-danger">Revogado</span>'
+              ? '<span class="badge badge-danger">Revoked</span>'
               : t.is_expired
-              ? '<span class="badge badge-muted">Expirado</span>'
-              : '<span class="badge badge-success">Ativo</span>';
+              ? '<span class="badge badge-muted">Expired</span>'
+              : '<span class="badge badge-success">Active</span>';
             return (
               "<tr>" +
               "<td><code>" + esc(t.jti) + "</code></td>" +
@@ -782,19 +782,19 @@
             );
           })
           .join("")
-      : '<tr><td colspan="4" style="text-align: center; color: var(--dj-muted); padding: 20px;">Nenhuma sessão JWT registrada para este usuário.</td></tr>';
+      : '<tr><td colspan="4" style="text-align: center; color: var(--dj-muted); padding: 20px;">No JWT sessions recorded for this user.</td></tr>';
 
     var otpRowsHtml = otps.length
       ? otps
           .map(function (otp) {
             var badge =
               otp.status === "active"
-                ? '<span class="badge badge-success">Ativo</span>'
+                ? '<span class="badge badge-success">Active</span>'
                 : otp.status === "used"
-                ? '<span class="badge badge-muted">Usado</span>'
+                ? '<span class="badge badge-muted">Used</span>'
                 : otp.status === "locked"
-                ? '<span class="badge badge-danger">Bloqueado</span>'
-                : '<span class="badge badge-muted">Expirado</span>';
+                ? '<span class="badge badge-danger">Locked</span>'
+                : '<span class="badge badge-muted">Expired</span>';
             return (
               "<tr>" +
               "<td>" + esc(formatDateTime(otp.created_at)) + "</td>" +
@@ -805,16 +805,16 @@
             );
           })
           .join("")
-      : '<tr><td colspan="4" style="text-align: center; color: var(--dj-muted); padding: 20px;">Nenhum código OTP gerado para este usuário.</td></tr>';
+      : '<tr><td colspan="4" style="text-align: center; color: var(--dj-muted); padding: 20px;">No OTP codes generated for this user.</td></tr>';
 
     var errHtml = function (key) {
       return errs[key] ? '<ul class="errorlist"><li>' + esc(errs[key]) + "</li></ul>" : "";
     };
 
     var dangerBody = isSelf
-      ? '<p style="margin: 0; color: var(--dj-muted); font-size: 13px;">Você não pode excluir ou remover os privilégios da sua própria conta conectada.</p>'
-      : '<p style="margin-top: 0; color: var(--dj-muted); font-size: 13px;">A exclusão remove permanentemente a conta deste usuário do banco de dados.</p>' +
-        '<button type="button" id="detail-delete-btn" class="btn btn-danger" style="width: 100%;">Excluir usuário</button>';
+      ? '<p style="margin: 0; color: var(--dj-muted); font-size: 13px;">You cannot delete or remove privileges from your own signed-in account.</p>'
+      : '<p style="margin-top: 0; color: var(--dj-muted); font-size: 13px;">Deleting permanently removes this user account from the database.</p>' +
+        '<button type="button" id="detail-delete-btn" class="btn btn-danger" style="width: 100%;">Delete user</button>';
 
     contentEl.innerHTML =
       '<div class="page-header">' +
@@ -822,94 +822,94 @@
       '    <h1 class="page-title">' + esc(target.name) + "</h1>" +
       '    <p class="page-subtitle">' + esc(target.email) + " · ID: " + esc(target.id) + "</p>" +
       "  </div>" +
-      '  <a href="#/users/" class="btn btn-secondary">Voltar para lista</a>' +
+      '  <a href="#/users/" class="btn btn-secondary">Back to list</a>' +
       "</div>" +
       '<div class="stats-row">' +
-      '  <div class="stat-box"><div class="stat-label">Idade</div><div class="stat-value">' +
-      (age !== null ? esc(age) + " anos" : "—") +
+      '  <div class="stat-box"><div class="stat-label">Age</div><div class="stat-value">' +
+      (age !== null ? esc(age) + " yrs" : "—") +
       "</div></div>" +
-      '  <div class="stat-box"><div class="stat-label">Sessões ativas</div><div class="stat-value">' +
+      '  <div class="stat-box"><div class="stat-label">Active sessions</div><div class="stat-value">' +
       esc(target.active_sessions || 0) +
       "</div></div>" +
-      '  <div class="stat-box"><div class="stat-label">Último login</div><div class="stat-value" style="font-size: 14px; margin-top: 6px;">' +
-      (lastLogin ? esc(lastLogin) : "Nunca") +
+      '  <div class="stat-box"><div class="stat-label">Last login</div><div class="stat-value" style="font-size: 14px; margin-top: 6px;">' +
+      (lastLogin ? esc(lastLogin) : "Never") +
       "</div></div>" +
       "</div>" +
       '<div class="detail-layout">' +
       "  <div>" +
       '    <div class="card">' +
-      '      <div class="card-header">Perfil e permissões</div>' +
+      '      <div class="card-header">Profile and permissions</div>' +
       '      <div class="card-body">' +
       '        <form id="detail-update-form" novalidate>' +
       '          <div class="form-grid">' +
       '            <div class="field">' +
-      '              <label for="id_name">Nome</label>' +
+      '              <label for="id_name">Name</label>' +
       '              <input id="id_name" type="text" name="name" value="' + esc(formName) + '" required />' +
       errHtml("name") +
       "            </div>" +
       '            <div class="field">' +
-      '              <label for="id_birth_date">Data de nascimento</label>' +
+      '              <label for="id_birth_date">Birth date</label>' +
       '              <input id="id_birth_date" type="date" name="birth_date" value="' + esc(formBirth) + '" />' +
       errHtml("birth_date") +
       "            </div>" +
       "          </div>" +
       '          <div class="field-checkbox">' +
       '            <input id="id_is_active" type="checkbox" name="is_active"' + (formActive ? " checked" : "") + " />" +
-      '            <label for="id_is_active">Conta ativa</label>' +
+      '            <label for="id_is_active">Active account</label>' +
       "          </div>" +
       '          <div class="field-checkbox">' +
       '            <input id="id_is_staff" type="checkbox" name="is_staff"' + (formStaff ? " checked" : "") + " />" +
-      '            <label for="id_is_staff">Acesso de equipe (staff)</label>' +
+      '            <label for="id_is_staff">Staff access</label>' +
       "          </div>" +
       '          <div class="field-checkbox">' +
       '            <input id="id_is_superuser" type="checkbox" name="is_superuser"' + (formSuper ? " checked" : "") + " />" +
-      '            <label for="id_is_superuser">Superusuário</label>' +
+      '            <label for="id_is_superuser">Superuser</label>' +
       "          </div>" +
       '          <div class="actions-row" style="margin-top: 12px;">' +
-      '            <button type="submit" class="btn btn-primary">Salvar alterações</button>' +
-      '            <button type="button" id="detail-discard-btn" class="btn btn-secondary">Descartar</button>' +
+      '            <button type="submit" class="btn btn-primary">Save changes</button>' +
+      '            <button type="button" id="detail-discard-btn" class="btn btn-secondary">Discard</button>' +
       "          </div>" +
       "        </form>" +
       "      </div>" +
       "    </div>" +
       '    <div class="card">' +
       '      <div class="card-header">' +
-      "        <span>Sessões JWT (" + esc(tokens.length) + ")</span>" +
-      '        <button type="button" id="detail-revoke-btn" class="btn btn-secondary btn-sm">Revogar todas as sessões</button>' +
+      "        <span>JWT Sessions (" + esc(tokens.length) + ")</span>" +
+      '        <button type="button" id="detail-revoke-btn" class="btn btn-secondary btn-sm">Revoke all sessions</button>' +
       "      </div>" +
-      '      <div class="table-wrap"><table><thead><tr><th>JTI</th><th>Criado em</th><th>Expira em</th><th>Estado</th></tr></thead><tbody>' +
+      '      <div class="table-wrap"><table><thead><tr><th>JTI</th><th>Created at</th><th>Expires at</th><th>Status</th></tr></thead><tbody>' +
       tokenRowsHtml +
       "</tbody></table></div>" +
       "    </div>" +
       '    <div class="card">' +
       '      <div class="card-header">' +
-      "        <span>Códigos de recuperação (OTP) (" + esc(otps.length) + ")</span>" +
-      '        <button type="button" id="detail-otp-btn" class="btn btn-secondary btn-sm">Enviar código OTP</button>' +
+      "        <span>Recovery codes (OTP) (" + esc(otps.length) + ")</span>" +
+      '        <button type="button" id="detail-otp-btn" class="btn btn-secondary btn-sm">Send OTP code</button>' +
       "      </div>" +
-      '      <div class="table-wrap"><table><thead><tr><th>Criado em</th><th>Expira em</th><th>Tentativas</th><th>Estado</th></tr></thead><tbody>' +
+      '      <div class="table-wrap"><table><thead><tr><th>Created at</th><th>Expires at</th><th>Attempts</th><th>Status</th></tr></thead><tbody>' +
       otpRowsHtml +
       "</tbody></table></div>" +
       "    </div>" +
       "  </div>" +
       "  <div>" +
       '    <div class="card">' +
-      '      <div class="card-header">Redefinir senha</div>' +
+      '      <div class="card-header">Reset password</div>' +
       '      <div class="card-body">' +
       '        <form id="detail-reset-form">' +
       '          <div class="field">' +
-      '            <label for="id_new_password">Nova senha</label>' +
+      '            <label for="id_new_password">New password</label>' +
       '            <input id="id_new_password" type="password" name="new_password" autocomplete="new-password" required />' +
       "          </div>" +
       '          <div class="field-checkbox">' +
       '            <input id="id_revoke_sessions" type="checkbox" name="revoke_sessions" checked />' +
-      '            <label for="id_revoke_sessions">Revogar todas as sessões JWT ativas</label>' +
+      '            <label for="id_revoke_sessions">Revoke all active JWT sessions</label>' +
       "          </div>" +
-      '          <button type="submit" class="btn btn-primary" style="width: 100%;">Redefinir senha</button>' +
+      '          <button type="submit" class="btn btn-primary" style="width: 100%;">Reset password</button>' +
       "        </form>" +
       "      </div>" +
       "    </div>" +
       '    <div class="card">' +
-      '      <div class="card-header">Zona de perigo</div>' +
+      '      <div class="card-header">Danger zone</div>' +
       '      <div class="card-body">' + dangerBody + "</div>" +
       "    </div>" +
       "  </div>" +
@@ -935,17 +935,17 @@
       };
       var localErrs = {};
       if (!name || name.length < 2) {
-        localErrs.name = "Informe um nome com pelo menos 2 caracteres.";
+        localErrs.name = "Name must be at least 2 characters.";
       }
       if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
-        localErrs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+        localErrs.birth_date = "Provide a valid date (YYYY-MM-DD).";
       }
       if (Object.keys(localErrs).length) {
         renderUserDetail(userId, nextOverrides, localErrs);
         return;
       }
       if (isSelf && (!isActive || !isStaff || !isSuper)) {
-        addFlash("error", "Não é permitido remover seu próprio acesso administrativo.");
+        addFlash("error", "You cannot remove your own admin access.");
         renderUserDetail(userId, null, null);
         return;
       }
@@ -962,14 +962,14 @@
       });
       if (!res.ok) {
         var apiErrs = extractFieldErrors(res);
-        var msg = extractErrorDetail(res, "Erro ao atualizar usuário.");
+        var msg = extractErrorDetail(res, "Failed to update user.");
         if (res.data && res.data.code === "SELF_MODIFICATION_NOT_ALLOWED") {
-          addFlash("error", "Não é permitido remover seu próprio acesso administrativo.");
+          addFlash("error", "You cannot remove your own admin access.");
           renderUserDetail(userId, null, null);
           return;
         }
         if (res.data && res.data.code === "VALIDATION_ERROR" && msg.indexOf("birth_date") >= 0) {
-          apiErrs.birth_date = "Informe uma data válida (AAAA-MM-DD).";
+          apiErrs.birth_date = "Provide a valid date (YYYY-MM-DD).";
         }
         if (Object.keys(apiErrs).length) {
           renderUserDetail(userId, nextOverrides, apiErrs);
@@ -980,9 +980,9 @@
         return;
       }
       if (!isActive) {
-        addFlash("warning", "Usuário atualizado e desativado (sessões JWT revogadas).");
+        addFlash("warning", "User updated and deactivated (JWT sessions revoked).");
       } else {
-        addFlash("success", "Dados do usuário atualizados com sucesso.");
+        addFlash("success", "User details updated successfully.");
       }
       renderUserDetail(userId, null, null);
     });
@@ -992,17 +992,17 @@
         method: "POST",
       });
       if (!res.ok) {
-        addFlash("error", extractErrorDetail(res, "Erro ao revogar sessões."));
+        addFlash("error", extractErrorDetail(res, "Failed to revoke sessions."));
       } else {
         var count = res.data && res.data.revoked_count != null ? res.data.revoked_count : 0;
-        addFlash("success", count + " sessão(ões) JWT revogada(s).");
+        addFlash("success", count + " JWT session(s) revoked.");
       }
       renderUserDetail(userId, null, null);
     });
 
     document.getElementById("detail-otp-btn").addEventListener("click", async function () {
       if (!target.is_active) {
-        addFlash("error", "Usuário inativo não pode receber código OTP de recuperação.");
+        addFlash("error", "Inactive users cannot receive a password recovery OTP.");
         renderUserDetail(userId, null, null);
         return;
       }
@@ -1012,9 +1012,9 @@
         body: JSON.stringify({ email: target.email }),
       });
       if (!res.ok) {
-        addFlash("error", extractErrorDetail(res, "Erro ao enviar código OTP."));
+        addFlash("error", extractErrorDetail(res, "Failed to send OTP code."));
       } else {
-        addFlash("success", "Código OTP enviado para " + target.email + ".");
+        addFlash("success", "OTP code sent to " + target.email + ".");
       }
       renderUserDetail(userId, null, null);
     });
@@ -1024,7 +1024,7 @@
       var newPass = document.getElementById("id_new_password").value || "";
       var revoke = document.getElementById("id_revoke_sessions").checked;
       if (!newPass || newPass.length < 6) {
-        addFlash("error", "Mínimo 6 caracteres; não pode ser inteiramente numérica ou comum.");
+        addFlash("error", "Minimum 6 characters; cannot be entirely numeric or common.");
         renderUserDetail(userId, null, null);
         return;
       }
@@ -1035,11 +1035,11 @@
         body: JSON.stringify({ new_password: newPass, revoke_sessions: revoke }),
       });
       if (!res.ok) {
-        addFlash("error", extractErrorDetail(res, "Erro ao redefinir senha."));
+        addFlash("error", extractErrorDetail(res, "Failed to reset password."));
       } else if (revoke) {
-        addFlash("success", "Senha redefinida com sucesso (" + activeBefore + " sessão(ões) revogada(s)).");
+        addFlash("success", "Password reset successfully (" + activeBefore + " session(s) revoked).");
       } else {
-        addFlash("success", "Senha redefinida com sucesso.");
+        addFlash("success", "Password reset successfully.");
       }
       renderUserDetail(userId, null, null);
     });
@@ -1047,18 +1047,18 @@
     var delBtn = document.getElementById("detail-delete-btn");
     if (delBtn) {
       delBtn.addEventListener("click", async function () {
-        if (!window.confirm("Tem certeza que deseja excluir este usuário?")) {
+        if (!window.confirm("Are you sure you want to delete this user?")) {
           return;
         }
         var res = await apiFetch("/api/v1/admin/users/" + encodeURIComponent(userId), {
           method: "DELETE",
         });
         if (!res.ok) {
-          addFlash("error", extractErrorDetail(res, "Erro ao excluir usuário."));
+          addFlash("error", extractErrorDetail(res, "Failed to delete user."));
           renderUserDetail(userId, null, null);
           return;
         }
-        addFlash("success", "Usuário " + target.email + " excluído com sucesso.");
+        addFlash("success", "User " + target.email + " deleted successfully.");
         navigate("#/users/");
       });
     }

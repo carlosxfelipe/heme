@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Painel Administrativo</title>
+  <title>Admin Panel</title>
   <script>
     (function () {
       var mode = localStorage.getItem("theme");
@@ -13,14 +13,14 @@
       document.documentElement.dataset.theme = mode;
     })();
   </script>
-  <link rel="stylesheet" href="/panel/panel.css" />
+  <link rel="stylesheet" href="/admin/admin.css" />
 </head>
 <body>
   <header class="panel-header">
-    <a class="panel-brand" href="#/users/">Painel Administrativo</a>
+    <a class="panel-brand" href="#/users/">Admin Panel</a>
     <div class="panel-header-actions">
       <nav class="panel-nav" id="panel-nav" hidden></nav>
-      <button type="button" class="theme-toggle" id="panel-theme-toggle" aria-label="Alternar tema" title="Alternar tema">
+      <button type="button" class="theme-toggle" id="panel-theme-toggle" aria-label="Toggle theme" title="Toggle theme">
         <svg class="theme-icon-auto" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Zm0 18V4a8 8 0 0 1 0 16Z" />
         </svg>
@@ -49,6 +49,6 @@
     <div id="panel-content"></div>
   </main>
 
-  <script src="/panel/panel.js"></script>
+  <script src="/admin/admin.js"></script>
 </body>
 </html>

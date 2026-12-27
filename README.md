@@ -24,7 +24,7 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 - **Streaming & Server-Sent Events (SSE)** via `SseStream`, `ChunkStream` (NDJSON & binary), `parse_sse_events`, `last_event_id`, `sse_write_json`, and `OperationDoc.sse` (`text/event-stream` in OpenAPI 3.1)
 - **Scalar API Reference** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, CSP (`connect_src`), and security headers
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
-- **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC + Django-styled `/panel` (`panel/`), and Scalar docs
+- **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC + Django-styled `/admin` (`admin/`), and Scalar docs
 
 ## Workspace Structure
 
@@ -59,7 +59,7 @@ heme/
 │   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)
 └── examples/
     ├── todos/                   # Todo List CRUD example (`heme_todos`, port 3000)
-    ├── auth/                    # JWT, Argon2id, OTP reset, seed CLI, Admin RBAC & /panel UI example (`heme_auth`, port 8000)
+    ├── auth/                    # JWT, Argon2id, OTP reset, seed CLI, Admin RBAC & /admin UI example (`heme_auth`, port 8000)
     └── streaming/               # SSE, NDJSON ChunkStream, Multipart upload, SessionApp & StaticFilesApp demo (`heme_streaming`, port 3001)
 ```
 
@@ -89,7 +89,7 @@ blood run auth_example.main
 ```
 
 Then open:
-- Admin Panel: `http://127.0.0.1:8000/` (redirects to `/panel`)
+- Admin Panel: `http://127.0.0.1:8000/` (redirects to `/admin`)
 - Scalar UI: `http://127.0.0.1:8000/api/v1/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:8000/api/v1/openapi.json`
 

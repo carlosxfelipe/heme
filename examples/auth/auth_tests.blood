@@ -623,7 +623,7 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
         let user_hash = hash_password("MemberPass#2026", pw_cfg)?
         let db = make_test_db()?
         let inbox_layer = inbox.share()
-        let panel_cfg = heme.static.StaticConfig { root_dir: "/srv/panel", url_prefix: "/panel" }
+        let admin_cfg = heme.static.StaticConfig { root_dir: "/srv/admin", url_prefix: "/admin" }
 
         provide {
             std.sys.MemFs(),
@@ -636,34 +636,34 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             AuthApi.Http.App,
             JwtAuthGuard,
             heme.ScopedAuthGuardApp,
-            heme.static.StaticFilesApp(panel_cfg),
+            heme.static.StaticFilesApp(admin_cfg),
             heme.DocsApp(spec, docs_opts),
-            AuthRootRedirectApp("/panel"),
+            AuthRootRedirectApp("/admin"),
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
         } {
-            (try std.sys.Fs.make_dir_all("/srv/panel"))?
-            (try std.sys.Fs.write("/srv/panel/index.html", std.bytes.of_str("<h1>Painel Administrativo</h1>")))?
-            (try std.sys.Fs.write("/srv/panel/panel.css", std.bytes.of_str("body{margin:0}")))?
-            (try std.sys.Fs.write("/srv/panel/panel.js", std.bytes.of_str("console.log('panel')")))?
+            (try std.sys.Fs.make_dir_all("/srv/admin"))?
+            (try std.sys.Fs.write("/srv/admin/index.html", std.bytes.of_str("<h1>Admin Panel</h1>")))?
+            (try std.sys.Fs.write("/srv/admin/admin.css", std.bytes.of_str("body{margin:0}")))?
+            (try std.sys.Fs.write("/srv/admin/admin.js", std.bytes.of_str("console.log('admin')")))?
 
             let root = http.call(.Get, "/")
             assert root.status == 302u16
-            assert root.header("Location") == .Some("/panel")
+            assert root.header("Location") == .Some("/admin")
 
-            let idx = http.call(.Get, "/panel")
+            let idx = http.call(.Get, "/admin")
             assert idx.status == 200u16
             assert idx.content_type == "text/html; charset=utf-8"
-            assert body_str(idx)?.contains("Painel Administrativo")
+            assert body_str(idx)?.contains("Admin Panel")
 
-            let css = http.call(.Get, "/panel/panel.css")
+            let css = http.call(.Get, "/admin/admin.css")
             assert css.status == 200u16
             assert css.content_type == "text/css; charset=utf-8"
 
-            let js = http.call(.Get, "/panel/panel.js")
+            let js = http.call(.Get, "/admin/admin.js")
             assert js.status == 200u16
             assert js.content_type == "text/javascript; charset=utf-8"
 
-            let trav = http.call(.Get, "/panel/%2e%2e/secret")
+            let trav = http.call(.Get, "/admin/%2e%2e/secret")
             assert trav.status == 400u16
 
             let now = now_unix_s()
