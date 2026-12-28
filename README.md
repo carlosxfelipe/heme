@@ -276,12 +276,10 @@ Compiled **Heme** Auth binary (`bsqlite` + `pkg/jwt` + `std.crypto.argon2id`) vs
 
 ## Related Work & Acknowledgements
 
-I started **Heme** independently without knowing that around the same time someone else was building another FastAPI-inspired web framework in Blood with a very similar goal — [**Plasma**](https://github.com/hlix-ai/plasma) (funny coincidence, and genuinely cool to see the Blood ecosystem exploring the same space!). After discovering Plasma, I also adopted and adapted several great ideas from it (such as `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp`, BLAKE3 `ETagApp`, `CsrfApp`, `HmacAuthApp`, OpenAPI 3.1 `nullable` refinements, and `pkg/verify` + VM fuzzing checks).
+I started **Heme** independently alongside other HTTP frameworks emerging in the Blood ecosystem:
 
-The two projects take complementary approaches:
-
-- **Heme** builds directly on Blood's standard `http` package (`@derive(http.Api)`, composable `http.App` layers, and auto-generated typed clients) together with compile-time `@derive(heme.Schema)` / `@derive(heme.Validate)` and a hardened Scalar UI — prioritizing declarative, minimal-boilerplate APIs.
-- [**Plasma**](https://github.com/hlix-ai/plasma) implements a standalone `caps: []` core with explicit routing and Axum-style extractors, its own HTTP/1.1 & WebSocket server, SSE streaming, Cloudflare Workers Wasm support, and TLA+ / external oracle verification.
+- [**Plasma**](https://github.com/hlix-ai/plasma): standalone `caps: []` FastAPI-inspired framework with explicit routing, Axum-style extractors, custom HTTP/1.1 & WebSocket server, and Cloudflare Workers Wasm support. Adapted from Plasma: `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp`, BLAKE3 `ETagApp`, `CsrfApp`, `HmacAuthApp`, OpenAPI 3.1 `nullable` refinements, and `pkg/verify` + VM fuzzing checks.
+- [**Vein**](https://github.com/psnwd/vein): Gin-style framework built on `pkg/http` with `Engine`/`Context`, templates, WebSocket clustering, and TLS/HTTP/2 transports. Adapted from Vein: CIDR `trusted_proxies` (`real_client_ip`), `TrustedHostApp`, `CacheControlApp`, `ApiVersionApp`, and `check_openapi_contract`.
 
 ## License
 
