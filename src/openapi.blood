@@ -28,6 +28,8 @@ pub struct OperationDoc {
     pub description: str = ""
     pub tags: Vec<str> = []
     pub deprecated: bool = false
+    pub sunset: str = ""
+    pub replacement: str = ""
     pub secured: bool = false
     pub sse: bool = false
     pub errors: Vec<ApiErrorDoc> = []
@@ -342,6 +344,12 @@ priv fn oapi_build_operation(
 
     if doc_override is .Some(d) && d.deprecated {
         op.push("deprecated", std.json.Value.Bool { value: true })
+        if !d.sunset.is_empty() {
+            op.push("x-sunset", oapi_str(d.sunset))
+        }
+        if !d.replacement.is_empty() {
+            op.push("x-successor-version", oapi_str(d.replacement))
+        }
     }
     let is_secured = match doc_override {
         .Some(d) if d.secured => true,

@@ -324,6 +324,10 @@ pub struct RateLimitConfig {
     /// Defaults to `false` to prevent `X-Forwarded-For` spoofing when exposed without a trusted proxy.
     pub trust_proxy: bool = false
     pub proxy_headers: Vec<str> = ["CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"]
+    /// Optional trusted proxy IPs or CIDR ranges (e.g. `["127.0.0.1", "10.0.0.0/8"]`).
+    /// When non-empty and `trust_proxy` is `true`, `X-Forwarded-For` is walked right-to-left
+    /// to skip trusted proxy hops and pick the real untrusted client IP.
+    pub trusted_proxies: Vec<str> = []
 }
 
 /// Result of evaluating a single rate-limit check in [[RateLimiter]].
@@ -395,6 +399,150 @@ priv fn release_rate_limiter_box(move s: std.sync.Shared<std.sync.Mutex<RateLimi
     std.sync.Shared.release_mutex(move s)
 }
 
+priv fn strip_ip_port(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.starts_with("[") {
+        if (try trimmed.find("]")) is .Ok(at) && at > 1u64 {
+            return trimmed[1u64..at].trim()
+        }
+        return trimmed
+    }
+    if (try trimmed.find(":")) is .Ok(colon) {
+        if (try trimmed.find_from(":", colon + 1u64)) is .Err(_) {
+            return trimmed[..colon].trim()
+        }
+    }
+    trimmed
+}
+
+priv fn normalize_ip(ip: http.Ip) -> http.Ip {
+    match ip {
+        .V6 { hi, lo } if hi == 0u64 && ((lo >> 32u32) & 0xffffu64) == 0xffffu64 => {
+            .V4 { addr: (lo & 0xffff_ffffu64).to_u32() }
+        },
+        _ => ip,
+    }
+}
+
+priv fn parse_canonical_ip(addr: str) -> Option<http.Ip> {
+    let trimmed = addr.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    if http.parse_ip(trimmed) is .Some(ip) {
+        return .Some(normalize_ip(ip))
+    }
+    let bare = strip_ip_port(trimmed)
+    if bare.is_empty() || bare == trimmed {
+        return .None
+    }
+    match http.parse_ip(bare) {
+        .Some(ip) => .Some(normalize_ip(ip)),
+        .None => .None,
+    }
+}
+
+priv fn ip_eq(a: http.Ip, b: http.Ip) -> bool {
+    match (a, b) {
+        (.V4 { addr: x }, .V4 { addr: y }) => x == y,
+        (.V6 { hi: ahi, lo: alo }, .V6 { hi: bhi, lo: blo }) => ahi == bhi && alo == blo,
+        _ => false,
+    }
+}
+
+priv fn ip_matches_cidr(got: http.Ip, net_text: str, prefix: u64) -> bool {
+    let .Some(net_raw) = http.parse_ip(net_text.trim()) else {
+        return false
+    }
+    let net = normalize_ip(net_raw)
+    match (got, net) {
+        (.V4 { addr: a }, .V4 { addr: b }) => {
+            if prefix > 32u64 { return false }
+            if prefix == 0u64 { return true }
+            if prefix == 32u64 { return a == b }
+            let shift = (32u64 - prefix).to_u32()
+            (a >> shift) == (b >> shift)
+        },
+        (.V6 { hi: ahi, lo: alo }, .V6 { hi: bhi, lo: blo }) => {
+            if prefix > 128u64 { return false }
+            if prefix == 0u64 { return true }
+            if prefix <= 64u64 {
+                if prefix == 64u64 { return ahi == bhi }
+                let shift = (64u64 - prefix).to_u32()
+                return (ahi >> shift) == (bhi >> shift)
+            }
+            if ahi != bhi { return false }
+            let rest = prefix - 64u64
+            if rest == 64u64 { return alo == blo }
+            let shift2 = (64u64 - rest).to_u32()
+            (alo >> shift2) == (blo >> shift2)
+        },
+        _ => false,
+    }
+}
+
+priv fn ip_matches_rule(addr: str, rule: str) -> bool {
+    let r = rule.trim()
+    if r.is_empty() { return false }
+    if r == "*" { return true }
+    let .Some(got) = parse_canonical_ip(addr) else {
+        return false
+    }
+    if (try r.find("/")) is .Ok(slash) {
+        let net_text = r[..slash].trim()
+        let prefix_text = r[(slash + 1u64)..].trim()
+        let prefix = std.num.parse_u64(prefix_text) ?? 999u64
+        return ip_matches_cidr(got, net_text, prefix)
+    }
+    let .Some(want) = parse_canonical_ip(r) else {
+        return false
+    }
+    ip_eq(got, want)
+}
+
+/// Returns `true` if `addr` matches any IP or CIDR entry in `trusted_proxies`.
+pub fn is_trusted_proxy(addr: str, trusted_proxies: [str]) -> bool {
+    for rule in trusted_proxies {
+        if ip_matches_rule(addr, rule) {
+            return true
+        }
+    }
+    false
+}
+
+/// Resolves the client IP from proxy headers, walking `X-Forwarded-For` right-to-left
+/// to skip `trusted_proxies` and pick the first untrusted client hop.
+pub fn real_client_ip(
+    req: http.Request,
+    trusted_proxies: [str],
+    proxy_headers: [str] = ["CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"],
+) -> Option<str> {
+    if trusted_proxies.is_empty() {
+        return .None
+    }
+    for hname in proxy_headers {
+        let .Some(raw) = req.header(hname) else { continue }
+        let entries: Vec<str> = []
+        for part in raw.split(",") {
+            let p = part.trim()
+            if !p.is_empty() {
+                entries.push(p)
+            }
+        }
+        if entries.is_empty() { continue }
+        let i = entries.len()
+        while i > 0u64 {
+            i -= 1u64
+            let candidate = entries[i]
+            if !is_trusted_proxy(candidate, trusted_proxies) {
+                return .Some(strip_ip_port(candidate))
+            }
+        }
+        return .Some(strip_ip_port(entries[0u64]))
+    }
+    .None
+}
+
 priv fn first_header_token(raw: str) -> str {
     let head = match (try raw.find(",")) {
         .Ok(idx) => raw[..idx].trim(),
@@ -412,6 +560,12 @@ priv fn resolve_rate_limit_key(req: http.Request, config: RateLimitConfig) -> st
         return "anonymous"
     }
     if config.trust_proxy {
+        if !config.trusted_proxies.is_empty() {
+            if real_client_ip(req, config.trusted_proxies.view_of(), config.proxy_headers.view_of()) is .Some(ip) {
+                if !ip.is_empty() { return ip }
+            }
+            return "unknown"
+        }
         for hname in config.proxy_headers {
             if req.header(hname) is .Some(raw) {
                 let tok = if std.text.lower(hname) == "x-forwarded-for" {
@@ -573,6 +727,169 @@ pub layer AccessLogApp: http.App needs { http.App, TimingClock, RequestLogger } 
             request_id: resp_req_id,
             trace_parent,
         })
+        resp
+    }
+}
+
+// ── Trusted Host Allowlist middleware (FastAPI TrustedHostMiddleware style) ─────────────────
+
+/// Configuration for [[TrustedHostApp]].
+pub struct TrustedHostConfig {
+    pub allowed_hosts: Vec<str> = ["*"]
+    pub allow_empty_host: bool = false
+}
+
+/// Strips an optional `:port` from a `Host` header (preserving bracketed IPv6 literals) and lowercases it.
+pub fn host_without_port(raw: str) -> str {
+    let text = std.text.lower(raw.trim())
+    if text.is_empty() {
+        return text
+    }
+    if text.starts_with("[") {
+        if (try text.find("]")) is .Ok(close) {
+            return text[..(close + 1u64)].clone()
+        }
+        return text
+    }
+    if (try text.find(":")) is .Ok(at) {
+        return text[..at].clone()
+    }
+    text
+}
+
+/// Returns `true` if lowercased `host` (without port) matches `pattern` (`"*"`, `"*.example.com"`, or exact).
+pub fn host_matches_pattern(host: str, pattern: str) -> bool {
+    let pat = std.text.lower(pattern.trim())
+    if host.is_empty() || pat.is_empty() {
+        return false
+    }
+    if pat == "*" {
+        return true
+    }
+    if pat.starts_with("*.") {
+        let suffix = pat[1u64..]
+        return host.len() > suffix.len() && host.ends_with(suffix)
+    }
+    host == pat
+}
+
+/// Middleware layer validating the incoming `Host` header against [[TrustedHostConfig.allowed_hosts]],
+/// returning `421 Misdirected Request` on untrusted hosts.
+pub layer TrustedHostApp(config: TrustedHostConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if config.allowed_hosts.is_empty() {
+            return http.App.handle(mut req)
+        }
+        let raw_host = (req.header("Host") ?? "").trim()
+        if raw_host.is_empty() {
+            if config.allow_empty_host {
+                return http.App.handle(mut req)
+            }
+            return HttpException { status_code: 421u16, detail: "Untrusted host" }.to_response()
+        }
+        let host = host_without_port(raw_host)
+        let allowed = for pat in config.allowed_hosts {
+            if host_matches_pattern(host, pat) { break true }
+        } else {
+            false
+        }
+        if !allowed {
+            return HttpException { status_code: 421u16, detail: "Untrusted host" }.to_response()
+        }
+        http.App.handle(mut req)
+    }
+}
+
+// ── API Versioning & Deprecation Headers middleware ─────────────────────────────────────────
+
+/// Deprecation rule emitting `Deprecation`, `Sunset`, and `Link` headers for matching paths.
+pub struct DeprecationRule {
+    pub path_prefix: str
+    pub sunset: str = ""
+    pub replacement: str = ""
+}
+
+/// Configuration for [[ApiVersionApp]].
+pub struct ApiVersionConfig {
+    pub version: str = ""
+    pub header_name: str = "X-API-Version"
+    pub allowed_versions: Vec<str> = []
+    pub require_version_header: bool = false
+    pub deprecations: Vec<DeprecationRule> = []
+}
+
+/// Middleware layer enforcing optional API version headers and emitting `X-API-Version`,
+/// `Deprecation: true`, `Sunset`, and `Link` (`rel="successor-version"`) response headers.
+pub layer ApiVersionApp(config: ApiVersionConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let header_name = if config.header_name.trim().is_empty() {
+            "X-API-Version"
+        } else {
+            config.header_name.trim()
+        }
+        if config.require_version_header || !config.allowed_versions.is_empty() {
+            match req.header(header_name) {
+                .None => {
+                    if config.require_version_header {
+                        return HttpException {
+                            status_code: 400u16,
+                            detail: "API version header '${header_name}' is required",
+                        }.to_response()
+                    }
+                },
+                .Some(raw_ver) => {
+                    let ver = raw_ver.trim()
+                    if ver.is_empty() && config.require_version_header {
+                        return HttpException {
+                            status_code: 400u16,
+                            detail: "API version header '${header_name}' is required",
+                        }.to_response()
+                    }
+                    if !ver.is_empty() && !config.allowed_versions.is_empty() {
+                        let ok = for item in config.allowed_versions {
+                            if item == ver { break true }
+                        } else {
+                            false
+                        }
+                        if !ok {
+                            return HttpException {
+                                status_code: 400u16,
+                                detail: "Unsupported API version '${ver}'",
+                            }.to_response()
+                        }
+                    }
+                },
+            }
+        }
+
+        let path_str = match (try std.text.from_utf8_slice(req.path())) {
+            .Ok(s) => s,
+            .Err(_) => "",
+        }
+        let resp = http.App.handle(mut req)
+        if !config.version.is_empty() && resp.header(header_name) is .None {
+            resp = resp.with_header(header_name, config.version)
+        }
+        for rule in config.deprecations {
+            if !rule.path_prefix.is_empty() && path_str.starts_with(rule.path_prefix) {
+                resp = resp.with_header("Deprecation", "true")
+                if !rule.sunset.is_empty() {
+                    resp = resp.with_header("Sunset", rule.sunset)
+                }
+                if !rule.replacement.is_empty() {
+                    resp = resp.with_header("Link", "<${rule.replacement}>; rel=\"successor-version\"")
+                }
+                break
+            }
+        }
         resp
     }
 }

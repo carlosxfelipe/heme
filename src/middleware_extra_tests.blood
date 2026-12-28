@@ -217,3 +217,28 @@ test "HmacAuthApp verifies SHA-256 webhook signatures in constant time and enfor
         assert std.text.from_utf8_slice(ok.body.as_bytes())? == "len:${payload.len()}"
     }
 }
+
+test "CacheControlApp formats CachePolicy and avoids caching errors or POST requests" {
+    let policy = CachePolicy {
+        public: true,
+        max_age_secs: 60u64,
+        stale_while_revalidate_secs: 300u64,
+    }
+    assert cache_control_header(policy) == "public, max-age=60, stale-while-revalidate=300"
+    assert cache_control_header(CachePolicy { no_store: true, public: true }) == "no-store"
+
+    let cfg = CacheControlConfig { policy }
+    provide { ExtraMwLive, ExtraMwApi.Http.App, CacheControlApp(cfg) } {
+        let get_ok = http.call(.Get, "/ok")
+        assert get_ok.status == 200u16
+        assert get_ok.header("Cache-Control") == .Some("public, max-age=60, stale-while-revalidate=300")
+
+        let post_ok = http.call(.Post, "/public/ping")
+        assert post_ok.status == 200u16
+        assert post_ok.header("Cache-Control") is .None
+
+        let err_503 = http.call(.Get, "/boom-503")
+        assert err_503.status == 503u16
+        assert err_503.header("Cache-Control") is .None
+    }
+}

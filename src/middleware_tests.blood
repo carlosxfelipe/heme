@@ -484,3 +484,86 @@ test "ScopedAuthGuardApp populates CurrentPrincipal for handlers and clears it a
         assert std.text.from_utf8_slice(root_admin.body.as_bytes())? == r#"{"msg":"admin:root"}"#
     }
 }
+
+test "RateLimitApp walks X-Forwarded-For right-to-left when trusted_proxies is set" {
+    assert is_trusted_proxy("10.1.2.3", ["10.0.0.0/8", "127.0.0.1"])
+    assert is_trusted_proxy("::ffff:10.0.0.5", ["10.0.0.0/8"])
+    assert !is_trusted_proxy("203.0.113.9", ["10.0.0.0/8"])
+
+    let clock = std.sync.Shared.new_atomic<u64>(500u64)
+    defer std.sync.Shared.release_atomic(move clock)
+    let cfg = RateLimitConfig {
+        max_requests: 1u64,
+        window_secs: 60u64,
+        trust_proxy: true,
+        proxy_headers: ["X-Forwarded-For", "X-Real-IP"],
+        trusted_proxies: ["10.0.0.0/8", "127.0.0.1"],
+    }
+    let c1 = clock.share()
+    provide { TestEchoLive, TestEchoApi.Http.App, FixedClock(move c1), RateLimitApp(cfg) } {
+        // Spoofed leftmost IP changes, but the rightmost untrusted hop (198.51.100.7) is the same!
+        let r1 = http.call(.Get, "/items/1", "X-Forwarded-For: 1.1.1.1, 198.51.100.7, 10.0.0.5, 127.0.0.1\r\n")
+        assert r1.status == 200u16
+
+        let r2 = http.call(.Get, "/items/1", "X-Forwarded-For: 2.2.2.2, 198.51.100.7, 10.0.0.9\r\n")
+        assert r2.status == 429u16
+
+        // Different real client gets its own bucket.
+        let r3 = http.call(.Get, "/items/1", "X-Forwarded-For: 198.51.100.8, 10.0.0.5\r\n")
+        assert r3.status == 200u16
+    }
+}
+
+test "TrustedHostApp enforces host allowlist with wildcard subdomains and IPv6" {
+    let cfg = TrustedHostConfig {
+        allowed_hosts: ["api.example.com", "*.internal.local", "[::1]"],
+    }
+    provide { TestEchoLive, TestEchoApi.Http.App, TrustedHostApp(cfg) } {
+        let missing = http.call(.Get, "/items/1")
+        assert missing.status == 421u16
+
+        let evil = http.call(.Get, "/items/1", "Host: evil.com\r\n")
+        assert evil.status == 421u16
+
+        let root_wild = http.call(.Get, "/items/1", "Host: internal.local\r\n")
+        assert root_wild.status == 421u16
+
+        let exact = http.call(.Get, "/items/1", "Host: API.example.com:8080\r\n")
+        assert exact.status == 200u16
+
+        let sub = http.call(.Get, "/items/1", "Host: auth.internal.local\r\n")
+        assert sub.status == 200u16
+
+        let v6 = http.call(.Get, "/items/1", "Host: [::1]:3000\r\n")
+        assert v6.status == 200u16
+    }
+}
+
+test "ApiVersionApp validates allowed versions and emits Deprecation, Sunset, and Link headers" {
+    let cfg = ApiVersionConfig {
+        version: "2026-12",
+        allowed_versions: ["2026-06", "2026-12"],
+        require_version_header: true,
+        deprecations: [
+            DeprecationRule {
+                path_prefix: "/items",
+                sunset: "Wed, 31 Dec 2026 23:59:59 GMT",
+                replacement: "/v2/items",
+            },
+        ],
+    }
+    provide { TestEchoLive, TestEchoApi.Http.App, ApiVersionApp(cfg) } {
+        let missing = http.call(.Get, "/items/1")
+        assert missing.status == 400u16
+
+        let unsupported = http.call(.Get, "/items/1", "X-API-Version: 2024-01\r\n")
+        assert unsupported.status == 400u16
+
+        let ok = http.call(.Get, "/items/1", "X-API-Version: 2026-12\r\n")
+        assert ok.status == 200u16
+        assert ok.header("X-API-Version") == .Some("2026-12")
+        assert ok.header("Deprecation") == .Some("true")
+        assert ok.header("Sunset") == .Some("Wed, 31 Dec 2026 23:59:59 GMT")
+        assert ok.header("Link") == .Some("</v2/items>; rel=\"successor-version\"")
+    }
+}

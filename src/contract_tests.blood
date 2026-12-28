@@ -1,0 +1,125 @@
+/// Tests for OpenAPI deprecation metadata and `check_openapi_contract` breaking-change detection.
+namespace heme
+
+@derive(Copy, Eq, Hash, Show, std.Json, Schema)
+priv enum StatusV1 {
+    Open,
+    Closed,
+}
+
+@derive(Copy, Eq, Hash, Show, std.Json, Schema)
+priv enum StatusV2 {
+    Open,
+}
+
+@derive(std.Json, Schema)
+priv struct ItemV1 {
+    pub id: u64
+    pub title: str
+    pub status: StatusV1
+}
+
+@derive(std.Json, Schema)
+priv struct ItemV2Compatible {
+    pub id: u64
+    pub title: str
+    pub status: StatusV1
+    pub note: Option<str> = .None
+}
+
+@derive(std.Json, Schema)
+priv struct ItemV2Breaking {
+    pub id: u64
+    pub headline: str
+    pub status: StatusV2
+    pub required_tag: str
+}
+
+@derive(http.Api)
+priv service ContractApiV1 {
+    @http.get(path: "/items", public: true)
+    fn list() -> Vec<ItemV1>
+
+    @http.post(path: "/items", status: 201, public: true)
+    @http.body(input)
+    fn create(input: ItemV1) -> ItemV1
+}
+
+@derive(http.Api)
+priv service ContractApiV2Ok {
+    @http.get(path: "/items", public: true)
+    fn list() -> Vec<ItemV2Compatible>
+
+    @http.post(path: "/items", status: 201, public: true)
+    @http.body(input)
+    fn create(input: ItemV2Compatible) -> ItemV2Compatible
+
+    @http.get(path: "/health", public: true)
+    fn health() -> str
+}
+
+@derive(http.Api)
+priv service ContractApiV2Bad {
+    @http.get(path: "/items")
+    fn list() -> Vec<ItemV2Breaking>
+}
+
+test "OperationDoc emits sunset and successor-version extensions on deprecated operations" {
+    let reg = SchemaRegistry.new()
+    reg.add<ItemV1>()
+    let docs: [OperationDoc] = [
+        OperationDoc {
+            operation: "list",
+            deprecated: true,
+            sunset: "Wed, 31 Dec 2026 23:59:59 GMT",
+            replacement: "/v2/items",
+        },
+    ]
+    let raw = generate_openapi(ContractApiV1.Http.contract(), OpenApiConfig { title: "Contract" }, reg, docs)
+    let doc = std.json.decode<std.json.Value>(raw)?
+    let op = doc.get("paths")?.get("/items")?.get("get")?
+    assert op.get("deprecated")?.as_bool() == .Some(true)
+    assert op.get("x-sunset")?.as_str() == .Some("Wed, 31 Dec 2026 23:59:59 GMT")
+    assert op.get("x-successor-version")?.as_str() == .Some("/v2/items")
+}
+
+test "check_openapi_contract allows additive changes and catches breaking schema/route changes" {
+    let reg1 = SchemaRegistry.new()
+    reg1.add<ItemV1>()
+    reg1.add<StatusV1>()
+    let spec1 = generate_openapi(ContractApiV1.Http.contract(), OpenApiConfig { title: "V1", bearer_auth: true }, reg1, [])
+
+    let reg2 = SchemaRegistry.new()
+    reg2.add<ItemV2Compatible>()
+    reg2.add<StatusV1>()
+    let spec2 = generate_openapi(ContractApiV2Ok.Http.contract(), OpenApiConfig { title: "V2", bearer_auth: true }, reg2, [])
+
+    // Normalize schema name by checking identical-named components via explicit raw specs, plus additive route.
+    let self_check = check_openapi_contract(spec1, spec1)
+    assert self_check.compatible
+    assert self_check.breaking_changes.is_empty()
+
+    // Additive route + optional field on ItemV1 -> compatible
+    let spec1_extended = spec2
+        .replace("ItemV2Compatible", "ItemV1")
+    let compat = check_openapi_contract(spec1, spec1_extended)
+    assert compat.compatible
+
+    // Breaking: removed POST /items, GET /items became protected, removed field/enum, added required field
+    let reg3 = SchemaRegistry.new()
+    reg3.add<ItemV2Breaking>()
+    reg3.add<StatusV2>()
+    let spec3_raw = generate_openapi(ContractApiV2Bad.Http.contract(), OpenApiConfig { title: "V2 Bad", bearer_auth: true }, reg3, [])
+    let spec3 = spec3_raw
+        .replace("ItemV2Breaking", "ItemV1")
+        .replace("StatusV2", "StatusV1")
+
+    let broken = check_openapi_contract(spec1, spec3)
+    assert !broken.compatible
+    let summary = std.text.join(broken.breaking_changes, "\n")
+    assert summary.contains("POST /items: method removed")
+    assert summary.contains("GET /items: endpoint became protected")
+    assert summary.contains("property removed")
+    assert summary.contains("newly required")
+    assert summary.contains("enum value removed")
+}

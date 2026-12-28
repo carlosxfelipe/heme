@@ -17,9 +17,9 @@
 FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.25`), featuring:
 
 - **Declarative typed routes** via `@derive(http.Api)`
-- **Zero-duplication OpenAPI 3.1.0 schemas** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`)
+- **Zero-duplication OpenAPI 3.1.0 schemas & contract checks** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`), deprecation metadata (`sunset`, `replacement`), and `check_openapi_contract` breaking-change detection
 - **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `date`, `nested`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
-- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CompressApp`, `CsrfApp`, `HmacAuthApp`, `SessionApp`, `bearer_token`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
+- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` with CIDR `trusted_proxies`, `TrustedHostApp`, `ApiVersionApp` with `Deprecation`/`Sunset`/`Link`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CacheControlApp`/`CachePolicy`, `CompressApp`, `CsrfApp`, `HmacAuthApp`, `SessionApp`, `bearer_token`, `real_client_ip`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
 - **Binary-safe `Multipart` uploads & `StaticFilesApp`** via `Multipart.parse` / `Multipart.from_request` (`422` validation) and the optional `heme_static` package (`packages/static`) with traversal jail, `ETag`/`304`, and `Range` `206`/`416`
 - **Streaming & Server-Sent Events (SSE)** via `SseStream`, `ChunkStream` (NDJSON & binary), `parse_sse_events`, `last_event_id`, `sse_write_json`, and `OperationDoc.sse` (`text/event-stream` in OpenAPI 3.1)
 - **Scalar API Reference** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, CSP (`connect_src`), and security headers
@@ -121,11 +121,13 @@ heme/
 │   ├── validate_tests.blood
 │   ├── errors.blood             # FastAPI-style HttpException, HttpErrorDetail, raise_http
 │   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
+│   ├── contract.blood           # OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`)
+│   ├── contract_tests.blood
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood
 │   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, BLAKE3 ETag/304, CORS)
-│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, ScopedAuthGuard, RateLimiter, Timing/Log
-│   ├── middleware_extra.blood   # ErrorHandler, BodyLimit, ETag, Compress (gzip), Csrf, HmacAuth
+│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, ScopedAuthGuard, RateLimiter/CIDR, TrustedHost, ApiVersion, Timing/Log
+│   ├── middleware_extra.blood   # ErrorHandler, BodyLimit, ETag, CacheControl, Compress (gzip), Csrf, HmacAuth
 │   ├── multipart.blood          # Binary-safe multipart/form-data parser
 │   ├── multipart_tests.blood
 │   ├── session.blood            # Server-side SessionApp, SessionStore, CurrentSession, SessionCookie

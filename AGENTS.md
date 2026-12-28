@@ -14,11 +14,12 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`, JSON Schema constraints, `Map<str, V>`) |
 | `src/validate.blood` | Compile-time `@derive(heme.Validate)` DTO validator (`422` JSON errors) |
 | `src/errors.blood` | FastAPI-style `HttpException`, `HttpErrorDetail`, and `raise_http` (`fails { http.Answered }`) |
-| `src/openapi.blood` | OpenAPI 3.1.0 generator (`ApiContract`, `auto_bearer_auth`, `Form`, auto `422` `ValidationError`, `SchemaRegistry`) |
+| `src/openapi.blood` | OpenAPI 3.1.0 generator (`ApiContract`, `auto_bearer_auth`, `Form`, auto `422` `ValidationError`, `SchemaRegistry`, `OperationDoc` deprecation/sunset) |
+| `src/contract.blood` | OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`, `ContractCheck`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, UX options, SRI, CSP (`connect_src`), and security headers |
 | `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + BLAKE3 `ETag`/`304`, `cors_config`) |
-| `src/middleware.blood` | `SecurityHeadersApp` (`strict()`), `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` (`trust_proxy`), `RateLimiter`, `ProcessTimeApp`, `AccessLogApp` (`trace_parent`), `bearer_token` |
-| `src/middleware_extra.blood` | `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp` (BLAKE3, `HEAD`), `CompressApp` (gzip), `CsrfApp`, `HmacAuthApp`, `compute_etag`, `etag_matches` |
+| `src/middleware.blood` | `SecurityHeadersApp` (`strict()`), `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` (`trust_proxy`, `trusted_proxies`), `RateLimiter`, `TrustedHostApp`, `ApiVersionApp`, `ProcessTimeApp`, `AccessLogApp` (`trace_parent`), `bearer_token`, `real_client_ip`, `is_trusted_proxy` |
+| `src/middleware_extra.blood` | `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp` (BLAKE3, `HEAD`), `CacheControlApp`, `CachePolicy`, `CompressApp` (gzip), `CsrfApp`, `HmacAuthApp`, `compute_etag`, `etag_matches` |
 | `src/multipart.blood` | Binary-safe `Multipart` / `MultipartPart` `multipart/form-data` parser (`422` errors) |
 | `src/session.blood` | Server-side `SessionApp`, `SessionStore`, `SessionStoreMemory`, `SessionIdGen`, `CurrentSession`, `SessionCookie` |
 | `src/sse.blood` | `SseStream`, `ChunkStream` (NDJSON & binary), `parse_sse_events`, `last_event_id`, `sse_write_json` |
