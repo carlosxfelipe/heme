@@ -26,6 +26,88 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 - **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC + Django-styled `/admin` (`admin/`), and Scalar docs
 
+## Installation (New Project)
+
+Requires **Blood 0.0.25+**. Add Heme to a brand-new Blood project without bringing any of the repository's `examples/` along (`blood pkg add` fetches only the root `heme` library in `src/`):
+
+```sh
+blood new my_api
+cd my_api
+blood pkg add github:carlosxfelipe/heme --branch main
+```
+
+> **Note on releases & capability grants:** Blood requires a Git revision selector (`--branch main`, `--rev <sha>`, or `@v0.1.0` once a release tag is pushed). Because `heme` depends on Blood's `http` package, the first `blood pkg add` run will ask you to approve `http`'s transitive capabilities in `package.blood` (or `workspace.blood`):
+>
+> ```blood
+> Package {
+>     name: "my_api"
+>     version: "0.1.0"
+>     entry: "my_api.main"
+>     grants: [
+>         Grant { via: ["heme", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+>         Grant { via: ["heme", "http", "schedule"], caps: [.Clock] }
+>         Grant { via: ["heme", "http", "tls"], caps: [.Fs] }
+>         Grant { via: ["heme", "http", "tls.io"], caps: [.Fs, .Net] }
+>     ]
+> }
+> ```
+>
+> After adding `grants`, re-run `blood pkg add github:carlosxfelipe/heme --branch main`, then verify your project:
+>
+> ```sh
+> blood check
+> blood test
+> ```
+
+### Minimal Quickstart
+
+Replace `main.blood` in your new project and run `blood check && blood test`:
+
+```blood
+namespace my_api
+
+@derive(std.Json, heme.Schema)
+pub struct HelloResponse {
+    pub message: str
+}
+
+@derive(http.Api)
+pub service HelloApi {
+    @http.get(path: "/")
+    fn hello() -> HelloResponse
+}
+
+pub layer HelloApiImpl: HelloApi {
+    fn hello() -> HelloResponse {
+        HelloResponse { message: "Hello from Heme!" }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        provide {
+            HelloApiImpl,
+            HelloApi.Http.App,
+            heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),
+        } {
+            let listener = http.listen(3000u16)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+        }
+    }
+}
+
+test "hello loopback" {
+    let res = provide { HelloApiImpl, HelloApi.Http.App, http.Call.Loopback } {
+        let client = HelloApi.Http.Client { base: "http://local" }
+        client.hello()?
+    }
+    assert res.message == "Hello from Heme!"
+}
+```
+
 ## Workspace Structure
 
 ```text
