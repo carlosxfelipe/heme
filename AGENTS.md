@@ -51,10 +51,11 @@ blood build streaming_example.main  # compile streaming example binary
 
 ## Rules that are easy to get wrong
 
+- **FastAPI-inspired ergonomics, idiomatic Blood core.** Adopt FastAPI concepts and naming where they fit cleanly, but do not copy Python/FastAPI 1:1 when it weakens Blood's guarantees — prefer algebraic effects/layers (`provide { ... }`) over runtime DI overrides, typed structs/traits (`@derive(...)`, `fails { ... }`) over dynamic untyped bags, and explicit Blood ownership/mutability (`mut`, `move`, `blood-lint.json`) over hidden magic.
 - **Keep `src/` a pure library.** Do not add `fn main()` or require `std.sys.*` host capabilities inside `src/`, so downstream packages can depend on `heme` without extra capability grants.
 - **Single source of truth for OpenAPI.** DTOs use `@derive(heme.Schema)` and APIs use `@derive(http.Api)` (`ApiContract`); `///` doc comments feed OpenAPI descriptions. Avoid manual duplicate schema definitions.
 - **Preserve Scalar security headers.** Keep HTML escaping (`escape_html`), paired default CDN + SRI, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`.
-- **Test both success and failure paths without sockets.** Use `http.Call.Loopback` and `http.call` for route tests (including `404` and `422` validation paths). Ensure a test fails without the change it covers.
+- **Test both success and failure paths without sockets.** Use `heme.TestClient` (and `http.Call.Loopback` for typed client stubs) for route tests (including `404` and `422` validation paths). Ensure a test fails without the change it covers.
 - **Do not hand-edit tool-managed files.** Update dependencies via `blood pkg`, not by manually editing `package.lock` or `.blood/`.
 - **Blood syntax reminders.** There are no imports (qualify names like `heme.*`, `http.*`, `std.*`); `let` is already mutable (never write `let mut`); `mut` and `move` belong at both the parameter and call site; mark internal helpers `priv`.
 - **Keep `AGENTS.md` and `README.md` in sync.** Whenever you add, remove, or rename files, public APIs/middlewares, entrypoints, or CLI commands, update `Where things are` / `Commands` in `AGENTS.md` and the feature bullets / `Workspace Structure` tree in `README.md` before finishing.

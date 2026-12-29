@@ -112,7 +112,7 @@ test "Todos production middleware stack enforces BodyLimit, Compress, SecurityHe
         heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
         heme.RequestIdApp,
     } {
-        let client = heme.TestClient.new()
+        let client = heme.TestClient.with_json()
 
         let gz_spec = client.get("/openapi.json", [("Accept-Encoding", "gzip")])
         assert gz_spec.status == 200u16
@@ -120,11 +120,7 @@ test "Todos production middleware stack enforces BodyLimit, Compress, SecurityHe
         assert gz_spec.header("X-Request-Id") == .Some("req-1")
         assert gz_spec.header("X-Content-Type-Options") == .Some("nosniff")
 
-        let too_big = client.post(
-            "/todos",
-            "{\"title\":\"${"x".repeat(80u64)}\"}",
-            [("Content-Type", "application/json")],
-        )
+        let too_big = client.post("/todos", "{\"title\":\"${"x".repeat(80u64)}\"}")
         assert too_big.status == 413u16
         assert too_big.header("X-Request-Id") == .Some("req-2")
         assert too_big.header("X-Frame-Options") == .Some("DENY")
@@ -158,16 +154,16 @@ test "Todos StaticFilesApp serves /app assets (MemFs) and TodosRootRedirectApp r
 
         let page = client.get("/app")
         assert page.status == 200u16
-        assert page.raw.content_type == "text/html; charset=utf-8"
+        assert page.content_type == "text/html; charset=utf-8"
         assert page.text()? == "<h1>Todos App</h1>"
 
         let css = client.get("/app/app.css")
         assert css.status == 200u16
-        assert css.raw.content_type == "text/css; charset=utf-8"
+        assert css.content_type == "text/css; charset=utf-8"
 
         let js = client.get("/app/app.js")
         assert js.status == 200u16
-        assert js.raw.content_type == "text/javascript; charset=utf-8"
+        assert js.content_type == "text/javascript; charset=utf-8"
 
         let trav = client.get("/app/%2e%2e/secret")
         assert trav.status == 400u16

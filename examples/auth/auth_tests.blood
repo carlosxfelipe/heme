@@ -215,8 +215,7 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
         } {
-            let anon = heme.TestClient.new()
-            anon.set_header("Content-Type", "application/json")
+            let anon = heme.TestClient.with_json()
 
             let weak_reg = anon.post(
                 "/api/v1/auth/register",
@@ -242,14 +241,11 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             let unauth_me = anon.get("/api/v1/auth/me")
             assert unauth_me.status == 401u16
 
-            let refresh_probe = heme.TestClient.new()
-            refresh_probe.set_bearer(refresh1)
+            let refresh_probe = heme.TestClient.with_bearer(refresh1)
             let refresh_as_access = refresh_probe.get("/api/v1/auth/me")
             assert refresh_as_access.status == 401u16
 
-            let alice = heme.TestClient.new()
-            alice.set_bearer(access1)
-            alice.set_header("Content-Type", "application/json")
+            let alice = heme.TestClient.with_json_bearer(access1)
 
             let me_ok = alice.get("/api/v1/auth/me")
             assert me_ok.status == 200u16
@@ -419,12 +415,9 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
             let member_tok = expect_field_str(member_body, "access")?
             let member_ref = expect_field_str(member_body, "refresh")?
 
-            let admin_client = heme.TestClient.new()
-            admin_client.set_bearer(admin_tok)
-            admin_client.set_header("Content-Type", "application/json")
+            let admin_client = heme.TestClient.with_json_bearer(admin_tok)
 
-            let member_client = heme.TestClient.new()
-            member_client.set_bearer(member_tok)
+            let member_client = heme.TestClient.with_bearer(member_tok)
 
             // Non-admin receives 403 on admin routes
             let forbidden = member_client.get("/api/v1/admin/users")
@@ -608,16 +601,16 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
 
             let idx = client.get("/admin")
             assert idx.status == 200u16
-            assert idx.raw.content_type == "text/html; charset=utf-8"
+            assert idx.content_type == "text/html; charset=utf-8"
             assert idx.text()?.contains("Admin Panel")
 
             let css = client.get("/admin/admin.css")
             assert css.status == 200u16
-            assert css.raw.content_type == "text/css; charset=utf-8"
+            assert css.content_type == "text/css; charset=utf-8"
 
             let js = client.get("/admin/admin.js")
             assert js.status == 200u16
-            assert js.raw.content_type == "text/javascript; charset=utf-8"
+            assert js.content_type == "text/javascript; charset=utf-8"
 
             let trav = client.get("/admin/%2e%2e/secret")
             assert trav.status == 400u16
@@ -626,21 +619,19 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             let _ = AuthStore.create_user("admin-1", "admin@example.com", admin_hash, "Admin", .None, true, true, now)?
             let member = AuthStore.create_user("user-1", "member@example.com", user_hash, "Member", .None, false, false, now)?
 
-            client.set_header("Content-Type", "application/json")
-            let admin_login = client.post("/api/v1/auth/login", "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}")
+            let api = heme.TestClient.with_json()
+            let admin_login = api.post("/api/v1/auth/login", "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}")
             let admin_tok = expect_field_str(admin_login.text()?, "access")?
-            let member_login = client.post("/api/v1/auth/login", "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}")
+            let member_login = api.post("/api/v1/auth/login", "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}")
             let member_tok = expect_field_str(member_login.text()?, "access")?
 
-            let _ = client.post("/api/v1/auth/forgot-password", "{\"email\":\"member@example.com\"}")
+            let _ = api.post("/api/v1/auth/forgot-password", "{\"email\":\"member@example.com\"}")
 
-            let member_client = heme.TestClient.new()
-            member_client.set_bearer(member_tok)
+            let member_client = heme.TestClient.with_bearer(member_tok)
             let forbidden = member_client.get("/api/v1/admin/users/${member.id}/activity")
             assert forbidden.status == 403u16
 
-            let admin_client = heme.TestClient.new()
-            admin_client.set_bearer(admin_tok)
+            let admin_client = heme.TestClient.with_bearer(admin_tok)
             let act = admin_client.get("/api/v1/admin/users/${member.id}/activity")
             assert act.status == 200u16
             let act_body = act.text()?

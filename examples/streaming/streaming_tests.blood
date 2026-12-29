@@ -16,12 +16,12 @@ test "StreamingApi serves SSE with Last-Event-ID resume, POST publish, and NDJSO
         heme.DocsApp(spec, docs_opts),
         heme.CompressApp(heme.CompressConfig { min_bytes: 32u64, level: 6u8 }),
     } {
-        let client = heme.TestClient.new()
+        let client = heme.TestClient.with_json()
 
         // Full SSE stream bypasses gzip compression.
         let full = client.get("/events", [("Accept-Encoding", "gzip")])
         assert full.status == 200u16
-        assert full.raw.content_type.starts_with("text/event-stream")
+        assert full.content_type.starts_with("text/event-stream")
         assert full.header("Content-Encoding") is .None
         let all_events = heme.parse_sse_events(full.text()?)?
         assert all_events.len() == 3u64
@@ -29,11 +29,7 @@ test "StreamingApi serves SSE with Last-Event-ID resume, POST publish, and NDJSO
         assert all_events[2u64].id == "3"
 
         // Publish event #4 and resume from Last-Event-ID: 2.
-        let pub_resp = client.post(
-            "/events",
-            r#"{"topic":"scale","payload":"replicas=3"}"#,
-            [("Content-Type", "application/json")],
-        )
+        let pub_resp = client.post("/events", r#"{"topic":"scale","payload":"replicas=3"}"#)
         assert pub_resp.status == 201u16
 
         let resumed = client.get("/events", [("Last-Event-ID", "2")])
@@ -47,7 +43,7 @@ test "StreamingApi serves SSE with Last-Event-ID resume, POST publish, and NDJSO
         // NDJSON ChunkStream includes all 4 events.
         let ndjson = client.get("/events.ndjson")
         assert ndjson.status == 200u16
-        assert ndjson.raw.content_type == "application/x-ndjson; charset=utf-8"
+        assert ndjson.content_type == "application/x-ndjson; charset=utf-8"
         let nd_text = ndjson.text()?
         let lines = nd_text.trim().split("\n")
         assert lines.len() == 4u64
@@ -92,16 +88,16 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
 
         let page = http_client.get("/app")
         assert page.status == 200u16
-        assert page.raw.content_type == "text/html; charset=utf-8"
+        assert page.content_type == "text/html; charset=utf-8"
         assert page.text()? == "<h1>Streaming UI</h1>"
 
         let css = http_client.get("/app/app.css")
         assert css.status == 200u16
-        assert css.raw.content_type == "text/css; charset=utf-8"
+        assert css.content_type == "text/css; charset=utf-8"
 
         let js = http_client.get("/app/app.js")
         assert js.status == 200u16
-        assert js.raw.content_type == "text/javascript; charset=utf-8"
+        assert js.content_type == "text/javascript; charset=utf-8"
 
         let traversal = http_client.get("/app/%2e%2e/secret.txt")
         assert traversal.status == 400u16

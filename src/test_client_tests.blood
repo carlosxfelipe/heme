@@ -81,6 +81,7 @@ test "TestClient sends JSON, preserves Bearer headers, and persists/expires cook
 
         let created = client.post_json("/items", TcEchoIn { title: "Shipped" })
         assert created.status == 201u16
+        assert created.content_type.starts_with("application/json")
         assert created.json<TcEchoIn>()? == TcEchoIn { title: "Shipped" }
 
         let v1 = client.get("/visit")
@@ -105,5 +106,43 @@ test "TestClient sends JSON, preserves Bearer headers, and persists/expires cook
         client.set_bearer("secret-123")
         let who = client.get("/whoami")
         assert who.json<TcEchoIn>()?.title == "Bearer secret-123"
+    }
+}
+
+test "TestClient constructors (with_json, with_bearer, with_json_bearer), clear_header, and json_value" {
+    provide {
+        SessionStoreMemory,
+        SessionIdGenCounter("tc"),
+        CurrentSessionMemory,
+        TcDemoLive,
+        TcDemoApi.Http.App,
+        SessionApp(SessionConfig { cookie_name: "tc_sid" }),
+    } {
+        let bearer_client = TestClient.with_bearer("tok-a")
+        let w1 = bearer_client.get("/whoami")
+        assert w1.status == 200u16
+        assert w1.content_type.starts_with("application/json")
+        assert w1.json_value()?.get("title")?.as_str() == .Some("Bearer tok-a")
+
+        bearer_client.clear_bearer()
+        let w2 = bearer_client.get("/whoami")
+        assert w2.json<TcEchoIn>()?.title == "none"
+
+        let json_client = TestClient.with_json()
+        let created = json_client.post("/items", "{\"title\":\"RawJson\"}")
+        assert created.status == 201u16
+        assert created.json_value()?.get("title")?.as_str() == .Some("RawJson")
+
+        let full_client = TestClient.with_json_bearer("tok-b")
+        let created_auth = full_client.post("/items", "{\"title\":\"AuthedJson\"}")
+        assert created_auth.status == 201u16
+        let w3 = full_client.get("/whoami")
+        assert w3.json<TcEchoIn>()?.title == "Bearer tok-b"
+
+        full_client.set_header("X-Custom", "1")
+        full_client.clear_header("x-custom")
+        full_client.clear_header("authorization")
+        let w4 = full_client.get("/whoami")
+        assert w4.json<TcEchoIn>()?.title == "none"
     }
 }
