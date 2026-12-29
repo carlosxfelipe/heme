@@ -166,45 +166,39 @@ pub struct RegisterIn {
     pub birth_date: Option<str> = .None
 }
 
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct LoginIn {
-    @heme.Schema(example: "alice@example.com", email: true)
-    @heme.Validate(non_empty: true, email: true)
+    @heme.Input(example: "alice@example.com", non_empty: true, email: true)
     pub email: str
-    @heme.Schema(example: "StrongPass123!")
-    @heme.Validate(non_empty: true)
+    @heme.Input(example: "StrongPass123!", non_empty: true)
     pub password: str
 }
 
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct ForgotPasswordIn {
-    @heme.Schema(example: "alice@example.com", email: true)
-    @heme.Validate(non_empty: true, email: true)
+    @heme.Input(example: "alice@example.com", non_empty: true, email: true)
     pub email: str
 }
 
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct ResetPasswordIn {
-    @heme.Schema(example: "alice@example.com", email: true)
-    @heme.Validate(non_empty: true, email: true)
+    @heme.Input(example: "alice@example.com", non_empty: true, email: true)
     pub email: str
-    @heme.Schema(example: "123456", min_len: 6, max_len: 6)
-    @heme.Validate(non_empty: true, len: 6)
+    @heme.Input(example: "123456", non_empty: true, len: 6)
     pub otp: str
-    @heme.Schema(example: "NewStrongPass456!", min_len: 6, max_len: 128)
-    @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
+    @heme.Input(example: "NewStrongPass456!", non_empty: true, min_len: 6, max_len: 128)
     pub new_password: str
 }
 
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct RefreshIn {
-    @heme.Validate(non_empty: true)
+    @heme.Input(non_empty: true)
     pub refresh: str
 }
 
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct VerifyTokenIn {
-    @heme.Validate(non_empty: true)
+    @heme.Input(non_empty: true)
     pub token: str
 }
 
@@ -244,10 +238,9 @@ pub struct AdminUpdateUserIn {
     pub is_superuser: Option<bool> = .None
 }
 
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct AdminResetPasswordIn {
-    @heme.Schema(min_len: 6, max_len: 128)
-    @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
+    @heme.Input(non_empty: true, min_len: 6, max_len: 128)
     pub new_password: str
     pub revoke_sessions: bool = true
 }

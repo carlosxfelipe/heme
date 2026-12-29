@@ -1,0 +1,104 @@
+/// Unified compile-time OpenAPI schema + DTO validation derivation (`@derive(heme.Input)`).
+///
+/// Emits `impl heme.Schema`, `impl heme.Validate`, and `impl heme.Input` from a single
+/// `@derive(heme.Input)` and `@heme.Input(...)` field attribute set with zero runtime overhead.
+namespace heme
+
+/// Unified field-level OpenAPI schema and validation attributes accepted inside `@heme.Input(...)`.
+/// Struct-level `@heme.Input(check: my_fn)` also accepts a cross-field checker
+/// with signature `fn(value: Self, mut v: heme.Validator)`.
+pub struct Input.Attrs {
+    pub doc: str = ""
+    pub example: str = ""
+    pub format: str = ""
+    pub min_len: i64 = -1i64
+    pub max_len: i64 = -1i64
+    pub len: i64 = -1i64
+    pub min: i64 = 0i64
+    pub max: i64 = 0i64
+    pub pattern: str = ""
+    pub one_of: str = ""
+    pub email: bool = false
+    pub url: bool = false
+    pub uuid: bool = false
+    pub date: bool = false
+    pub deprecated: bool = false
+    pub required: bool = false
+    pub non_empty: bool = false
+    pub nested: bool = false
+    pub msg: str = ""
+}
+
+priv fn di_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    if !(info.shape is std.meta.DefShape.Struct { .. }) {
+        fail std.meta.Refused { field: "", reason: "`Input` can only be derived on a struct" }
+    }
+
+    let b = std.meta.builder(s)
+    let trait_schema = std.meta.declared_use(s, "heme.Schema")?
+    let trait_validate = std.meta.declared_use(s, "heme.Validate")?
+    let insert_fn = std.meta.declared_use(s, "heme.internal.insert_schema")?
+
+    let schema_fns = heme.internal.build_schema_impl_fns(s, mut b, trait_schema, insert_fn)?
+    let validate_fns = heme.internal.build_validate_impl_fns(s, mut b, trait_validate)?
+
+    let self_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: s.target, args: [] })
+    let emitted: Vec<std.meta.Item> = [
+        std.meta.Item.Impl { trait_def: trait_schema, self_type: self_ty, fns: schema_fns },
+        std.meta.Item.Impl { trait_def: trait_validate, self_type: self_ty, fns: validate_fns },
+    ]
+    std.meta.items(b, emitted)
+}
+
+/// Compile-time deriver for `@derive(heme.Input)`.
+@budget(max_steps: 2000000)
+pub fn derive_input(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        di_build(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
+
+/// Unified input DTO trait combining [[Schema]] and [[Validate]] from one `@derive(heme.Input)`.
+@deriver(
+    derive_input,
+    attrs: Input.Attrs,
+    outputs: [
+        "impl heme.Schema for {T}",
+        "impl heme.Validate for {T}",
+    ],
+    uses: [
+        heme.Schema,
+        heme.Validate,
+        heme.internal.insert_schema,
+        heme.internal.StrSpec,
+        heme.internal.IntSpec,
+        heme.internal.val_str,
+        heme.internal.val_opt_str,
+        heme.internal.val_patch_str,
+        heme.internal.val_i64,
+        heme.internal.val_u64,
+        heme.internal.val_opt_i64,
+        heme.internal.val_opt_u64,
+        heme.internal.val_patch_i64,
+        heme.internal.val_patch_u64,
+        heme.internal.val_opt_bool,
+        heme.internal.val_patch_bool,
+        heme.internal.val_refined,
+        heme.internal.val_vec_len,
+        heme.internal.begin_validator,
+        heme.internal.finish_validator,
+        heme.internal.val_child_prefix,
+        Validator,
+        heme.internal.vec_len,
+        heme.internal.u8_to_u64,
+        heme.internal.u16_to_u64,
+        heme.internal.u32_to_u64,
+        heme.internal.i8_to_i64,
+        heme.internal.i16_to_i64,
+        heme.internal.i32_to_i64,
+    ],
+)
+pub trait Input {}

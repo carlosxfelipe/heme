@@ -114,13 +114,15 @@ test "derive Schema emits JSON Schema constraints, formats, deprecated, nullable
     assert patch_prio_json == opt_prio_json
 }
 
-priv type SamplePort = u16 where self >= 1u16
+priv type SamplePort = u16 where self >= 1u16 && self <= 65535u16
+priv type SampleStrictPercent = i64 where 0i64 < self && self < 100i64
 
 @derive(Schema)
 priv struct AdvancedSchemaDto {
     pub port: SamplePort
     pub opt_port: Option<SamplePort> = .None
     pub port_list: Vec<SamplePort> = []
+    pub pct: SampleStrictPercent
     @Schema(one_of: "email,sms")
     pub channel: str
     @Schema(len: 4)
@@ -139,14 +141,21 @@ test "derive Schema handles std.meta.Refined, one_of enums, and std.FieldPatch n
 
     let port = props.get("port")?
     assert port.get("type")?.as_str() == .Some("integer")
-    assert port.get("minimum")?.as_i64() == .Some(0i64)
+    assert port.get("minimum")?.as_i64() == .Some(1i64)
+    assert port.get("maximum")?.as_i64() == .Some(65535i64)
 
     let opt_port = props.get("opt_port")?
     assert opt_port.get("type")?.at(0u64)?.as_str() == .Some("integer")
     assert opt_port.get("type")?.at(1u64)?.as_str() == .Some("null")
+    assert opt_port.get("minimum")?.as_i64() == .Some(1i64)
 
     let port_list = props.get("port_list")?
     assert port_list.get("items")?.get("type")?.as_str() == .Some("integer")
+    assert port_list.get("items")?.get("minimum")?.as_i64() == .Some(1i64)
+
+    let pct = props.get("pct")?
+    assert pct.get("exclusiveMinimum")?.as_i64() == .Some(0i64)
+    assert pct.get("exclusiveMaximum")?.as_i64() == .Some(100i64)
 
     let ch = props.get("channel")?
     assert ch.get("enum")?.at(0u64)?.as_str() == .Some("email")
@@ -175,6 +184,6 @@ test "derive Schema handles std.meta.Refined, one_of enums, and std.FieldPatch n
     let map_patch = std.json.decode<std.json.Value>(Schema.schema_json<Map<str, std.FieldPatch<SamplePriority>>>())?
     assert map_patch.get("additionalProperties")?.get("anyOf")?.at(1u64)?.get("type")?.as_str() == .Some("null")
 
-    // FieldPatch<T> defaults/is optional so only `port`, `channel`, and `code` are required.
-    assert raw.contains(r#""required":["port","channel","code"]"#)
+    // FieldPatch<T> defaults/is optional so only `port`, `pct`, `channel`, and `code` are required.
+    assert raw.contains(r#""required":["port","pct","channel","code"]"#)
 }

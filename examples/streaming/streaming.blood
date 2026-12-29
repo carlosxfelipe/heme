@@ -14,15 +14,13 @@ pub struct FeedEvent {
 }
 
 /// Request payload for publishing a new event onto the feed.
-@derive(std.Json, Eq, Show, heme.Schema, heme.Validate)
+@derive(std.Json, Eq, Show, heme.Input)
 pub struct PublishEventIn {
     /// Event topic (2..40 chars)
-    @heme.Schema(example: "deploy", min_len: 2, max_len: 40)
-    @heme.Validate(non_empty: true, min_len: 2, max_len: 40)
+    @heme.Input(example: "deploy", non_empty: true, min_len: 2, max_len: 40)
     pub topic: str
     /// Event payload (1..200 chars)
-    @heme.Schema(example: "ready", min_len: 1, max_len: 200)
-    @heme.Validate(non_empty: true, min_len: 1, max_len: 200)
+    @heme.Input(example: "ready", non_empty: true, min_len: 1, max_len: 200)
     pub payload: str
 }
 
@@ -36,11 +34,10 @@ pub struct UploadOut {
 }
 
 /// Request payload for logging in / binding a nickname to the server-side session.
-@derive(std.Json, Eq, Show, heme.Schema, heme.Validate)
+@derive(std.Json, Eq, Show, heme.Input)
 pub struct SessionLoginIn {
     /// Display nickname (2..40 chars)
-    @heme.Schema(example: "alice", min_len: 2, max_len: 40)
-    @heme.Validate(non_empty: true, min_len: 2, max_len: 40)
+    @heme.Input(example: "alice", non_empty: true, min_len: 2, max_len: 40)
     pub nickname: str
 }
 

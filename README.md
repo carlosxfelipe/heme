@@ -17,8 +17,8 @@
 FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.0.26`), featuring:
 
 - **Declarative typed routes & clients** via `@derive(http.Api)`
-- **Automatic OpenAPI 3.1.0 & contract checks** via compile-time `@derive(heme.Schema)` and `check_openapi_contract`
-- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (including `one_of` and cross-field `check:` validators), `422` JSON responses, and `HttpException`
+- **Automatic OpenAPI 3.1.0 & contract checks** via compile-time `@derive(heme.Schema)` / `@derive(heme.Input)` and `check_openapi_contract`
+- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Input)` / `@derive(heme.Validate)` (including `one_of` and cross-field `check:` validators), `422` JSON responses, and `HttpException`
 - **Hardened Scalar API docs** at `/docs` with `ETag`/`304`, SRI, strict CSP, and privacy-first defaults
 - **Composable `http.App` middlewares** for security (`TrustedHostApp`, `CsrfApp`, `SecurityHeadersApp`, `HmacAuthApp`, `CorsApp`), auth & sessions (`AuthGuardApp`, `SessionApp`), CIDR-aware rate limiting, caching/compression, API versioning, and observability
 - **Uploads, static files & streaming** via binary-safe `Multipart`, `StaticFilesApp` (`Range`/`ETag`), SSE (`SseStream`), and NDJSON/binary `ChunkStream`
@@ -121,6 +121,8 @@ heme/
 │   ├── schema_tests.blood
 │   ├── validate.blood           # @derive(Validate) compile-time DTO validator (422 JSON)
 │   ├── validate_tests.blood
+│   ├── input.blood              # @derive(Input) unified compile-time Schema + Validate deriver
+│   ├── input_tests.blood
 │   ├── errors.blood             # FastAPI-style HttpException & HttpErrorDetail (fails { http.Answered })
 │   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
 │   ├── contract.blood           # OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`)

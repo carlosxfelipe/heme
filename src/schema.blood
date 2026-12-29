@@ -274,6 +274,402 @@ priv fn ds_scalar_schema(kind: std.meta.Scalar) -> std.json.Value {
     std.json.ObjectBuilder.finish(move o)
 }
 
+priv fn ds_strip_outer_parens(raw: str) -> str {
+    let s = raw.trim()
+    while s.len() >= 2u64 && s.starts_with("(") && s.ends_with(")") {
+        let depth: i64 = 0i64
+        let in_str = false
+        let escaped = false
+        let wraps_all = for i in 0u64..s.len() {
+            let b = s.byte(i)
+            if escaped {
+                escaped = false
+                continue
+            }
+            if in_str {
+                if b == '\\' {
+                    escaped = true
+                } else if b == '"' {
+                    in_str = false
+                }
+                continue
+            }
+            if b == '"' {
+                in_str = true
+            } else if b == '(' {
+                depth += 1i64
+            } else if b == ')' {
+                depth -= 1i64
+                if depth == 0i64 && i + 1u64 < s.len() {
+                    break false
+                }
+            }
+        } else {
+            true
+        }
+        if !wraps_all || depth != 0i64 {
+            break
+        }
+        s = s[1u64..(s.len() - 1u64)].trim()
+    }
+    s
+}
+
+priv fn ds_split_top_level_and(rule: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let paren: i64 = 0i64
+    let bracket: i64 = 0i64
+    let in_str = false
+    let escaped = false
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < rule.len() {
+        let b = rule.byte(i)
+        if escaped {
+            escaped = false
+            i += 1u64
+            continue
+        }
+        if in_str {
+            if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '(' {
+            paren += 1i64
+        } else if b == ')' {
+            paren -= 1i64
+        } else if b == '[' {
+            bracket += 1i64
+        } else if b == ']' {
+            bracket -= 1i64
+        } else if paren == 0i64 && bracket == 0i64 && b == '&' && i + 1u64 < rule.len() && rule.byte(i + 1u64) == '&' {
+            out.push(rule[start..i].trim())
+            i += 2u64
+            start = i
+            continue
+        }
+        i += 1u64
+    }
+    if start <= rule.len() {
+        out.push(rule[start..].trim())
+    }
+    out
+}
+
+priv fn ds_has_top_level_or(clause: str) -> bool {
+    let paren: i64 = 0i64
+    let bracket: i64 = 0i64
+    let in_str = false
+    let escaped = false
+    let i: u64 = 0u64
+    while i < clause.len() {
+        let b = clause.byte(i)
+        if escaped {
+            escaped = false
+            i += 1u64
+            continue
+        }
+        if in_str {
+            if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '(' {
+            paren += 1i64
+        } else if b == ')' {
+            paren -= 1i64
+        } else if b == '[' {
+            bracket += 1i64
+        } else if b == ']' {
+            bracket -= 1i64
+        } else if paren == 0i64 && bracket == 0i64 && b == '|' && i + 1u64 < clause.len() && clause.byte(i + 1u64) == '|' {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn ds_strip_num_suffix(raw: str) -> str {
+    let suffixes: [str; 15] = [
+        "usize", "isize", "u128", "i128", "u64", "i64", "u32", "i32",
+        "u16", "i16", "f64", "f32", "f16", "u8", "i8",
+    ]
+    for sfx in suffixes {
+        if raw.ends_with(sfx) {
+            return raw[..(raw.len() - sfx.len())].clone()
+        }
+    }
+    raw.clone()
+}
+
+priv fn ds_parse_json_num_lit(raw: str) -> Option<str> {
+    let t = ds_strip_num_suffix(raw.trim())
+    if t.is_empty() {
+        return .None
+    }
+    let clean = std.bytes.Bytes.with_capacity(t.len())
+    let idx: u64 = 0u64
+    if t.byte(0u64) == '-' {
+        clean.push_byte('-')
+        idx = 1u64
+    }
+    if idx >= t.len() {
+        return .None
+    }
+    let int_digits: u64 = 0u64
+    let frac_digits: u64 = 0u64
+    let seen_dot = false
+    while idx < t.len() {
+        let b = t.byte(idx)
+        if b == '_' {
+            if int_digits == 0u64 || (seen_dot && frac_digits == 0u64) {
+                return .None
+            }
+            idx += 1u64
+            continue
+        }
+        if b == '.' {
+            if seen_dot || int_digits == 0u64 {
+                return .None
+            }
+            seen_dot = true
+            clean.push_byte('.')
+            idx += 1u64
+            continue
+        }
+        if b < '0' || b > '9' {
+            return .None
+        }
+        if seen_dot {
+            frac_digits += 1u64
+        } else {
+            int_digits += 1u64
+        }
+        clean.push_byte(b)
+        idx += 1u64
+    }
+    if int_digits == 0u64 || (seen_dot && frac_digits == 0u64) {
+        return .None
+    }
+    let out = clean.into_str_lossy()
+    let mag_start: u64 = if out.starts_with("-") { 1u64 } else { 0u64 }
+    if out.len() > mag_start + 1u64 && out.byte(mag_start) == '0' && out.byte(mag_start + 1u64) != '.' {
+        return .None
+    }
+    .Some(out)
+}
+
+@derive(Copy, Eq)
+priv enum CmpOp {
+    Ge,
+    Gt,
+    Le,
+    Lt,
+    Eq,
+}
+
+priv fn ds_flip_cmp(op: CmpOp) -> CmpOp {
+    match op {
+        .Ge => .Le,
+        .Gt => .Lt,
+        .Le => .Ge,
+        .Lt => .Gt,
+        .Eq => .Eq,
+    }
+}
+
+priv fn ds_split_cmp(clause: str) -> Option<(str, CmpOp, str)> {
+    let paren: i64 = 0i64
+    let bracket: i64 = 0i64
+    let in_str = false
+    let escaped = false
+    let found_pos: Option<(u64, u64, CmpOp)> = .None
+    let i: u64 = 0u64
+    while i < clause.len() {
+        let b = clause.byte(i)
+        if escaped {
+            escaped = false
+            i += 1u64
+            continue
+        }
+        if in_str {
+            if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i += 1u64
+            continue
+        }
+        if b == '"' {
+            in_str = true
+        } else if b == '(' {
+            paren += 1i64
+        } else if b == ')' {
+            paren -= 1i64
+        } else if b == '[' {
+            bracket += 1i64
+        } else if b == ']' {
+            bracket -= 1i64
+        } else if paren == 0i64 && bracket == 0i64 {
+            let next: u8 = if i + 1u64 < clause.len() { clause.byte(i + 1u64) } else { 0u8 }
+            let prev: u8 = if i > 0u64 { clause.byte(i - 1u64) } else { 0u8 }
+            if b == '>' && next == '=' {
+                if found_pos.is_some() { return .None }
+                found_pos = .Some((i, 2u64, .Ge))
+                i += 2u64
+                continue
+            } else if b == '<' && next == '=' {
+                if found_pos.is_some() { return .None }
+                found_pos = .Some((i, 2u64, .Le))
+                i += 2u64
+                continue
+            } else if b == '=' && next == '=' {
+                if found_pos.is_some() { return .None }
+                found_pos = .Some((i, 2u64, .Eq))
+                i += 2u64
+                continue
+            } else if b == '!' && next == '=' {
+                return .None
+            } else if b == '>' && prev != '-' && prev != '=' {
+                if found_pos.is_some() { return .None }
+                found_pos = .Some((i, 1u64, .Gt))
+            } else if b == '<' {
+                if found_pos.is_some() { return .None }
+                found_pos = .Some((i, 1u64, .Lt))
+            }
+        }
+        i += 1u64
+    }
+    let .Some((pos, width, op)) = found_pos else {
+        return .None
+    }
+    let lhs = clause[..pos].trim()
+    let rhs = clause[(pos + width)..].trim()
+    if lhs.is_empty() || rhs.is_empty() {
+        return .None
+    }
+    .Some((lhs, op, rhs))
+}
+
+@derive(Copy, Eq)
+priv enum RefinedTarget {
+    SelfVal,
+    LenExpr,
+}
+
+priv fn ds_classify_target(expr: str) -> Option<RefinedTarget> {
+    let e = ds_strip_outer_parens(expr)
+    if e == "self" {
+        return .Some(.SelfVal)
+    }
+    if e == "self.len()" || e == "std.text.char_count(self)" {
+        return .Some(.LenExpr)
+    }
+    .None
+}
+
+priv fn ds_apply_refined_rule(
+    s: std.meta.Schema,
+    base_ty: std.meta.Ty,
+    rule: str,
+    move prop: std.json.Value,
+) -> std.json.Value {
+    let trimmed = rule.trim()
+    if trimmed.is_empty() {
+        return prop
+    }
+    let is_num = ds_is_numeric_ty(s, base_ty)
+    let is_str = ds_is_string_ty(s, base_ty)
+    let is_arr = ds_is_array_ty(s, base_ty)
+    if !is_num && !is_str && !is_arr {
+        return prop
+    }
+    let out = move prop
+    let clauses = ds_split_top_level_and(trimmed)
+    for raw_clause in clauses {
+        let clause = ds_strip_outer_parens(raw_clause)
+        if clause.is_empty() || ds_has_top_level_or(clause) {
+            continue
+        }
+        if ds_split_top_level_and(clause).len() > 1u64 {
+            out = ds_apply_refined_rule(s, base_ty, clause, move out)
+            continue
+        }
+        let .Some((lhs_raw, op_raw, rhs_raw)) = ds_split_cmp(clause) else {
+            continue
+        }
+        let (target, op, num_raw) = match ds_classify_target(lhs_raw) {
+            .Some(t) => (t, op_raw, rhs_raw),
+            .None => match ds_classify_target(rhs_raw) {
+                .Some(t) => (t, ds_flip_cmp(op_raw), lhs_raw),
+                .None => continue,
+            },
+        }
+        let .Some(num_text) = ds_parse_json_num_lit(num_raw) else {
+            continue
+        }
+        match target {
+            .SelfVal if is_num => {
+                match op {
+                    .Ge => out = ds_add_json_prop(move out, "minimum", ds_json_num(num_text)),
+                    .Gt => out = ds_add_json_prop(move out, "exclusiveMinimum", ds_json_num(num_text)),
+                    .Le => out = ds_add_json_prop(move out, "maximum", ds_json_num(num_text)),
+                    .Lt => out = ds_add_json_prop(move out, "exclusiveMaximum", ds_json_num(num_text)),
+                    .Eq => {
+                        out = ds_add_json_prop(move out, "minimum", ds_json_num(num_text))
+                        out = ds_add_json_prop(move out, "maximum", ds_json_num(num_text))
+                    },
+                }
+            },
+            .LenExpr if is_str || is_arr => {
+                if num_text.contains(".") || num_text.starts_with("-") {
+                    continue
+                }
+                let .Some(n) = (try std.num.parse_u64(num_text)).ok() else {
+                    continue
+                }
+                let min_k = if is_str { "minLength" } else { "minItems" }
+                let max_k = if is_str { "maxLength" } else { "maxItems" }
+                match op {
+                    .Ge => out = ds_add_json_prop(move out, min_k, ds_json_num("${n}")),
+                    .Gt => {
+                        if n < std.u64.MAX {
+                            out = ds_add_json_prop(move out, min_k, ds_json_num("${n + 1u64}"))
+                        }
+                    },
+                    .Le => out = ds_add_json_prop(move out, max_k, ds_json_num("${n}")),
+                    .Lt => {
+                        if n > 0u64 {
+                            out = ds_add_json_prop(move out, max_k, ds_json_num("${n - 1u64}"))
+                        }
+                    },
+                    .Eq => {
+                        out = ds_add_json_prop(move out, min_k, ds_json_num("${n}"))
+                        out = ds_add_json_prop(move out, max_k, ds_json_num("${n}"))
+                    },
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
 priv fn ds_ty_schema(
     s: std.meta.Schema,
     ty: std.meta.Ty,
@@ -305,7 +701,8 @@ priv fn ds_ty_schema(
         std.meta.TyNode.Named { def, args } => {
             let info = std.meta.def_info(s, def)
             if info.shape is std.meta.DefShape.Refined { refined } {
-                return ds_ty_schema(s, refined.base, depth + 1u64, mut deps)?
+                let inner = ds_ty_schema(s, refined.base, depth + 1u64, mut deps)?
+                return ds_apply_refined_rule(s, ds_unwrap_refined(s, refined.base), refined.rule, move inner)
             }
             if (info.path == "std.Vec" || info.name == "Vec") && args.len() == 1u64 {
                 let o = std.json.object()
@@ -489,7 +886,15 @@ priv fn ds_build_struct_json(
             .Some(ref_info) if !is_opt => ds_unwrap_refined(s, ref_info.base),
             _ => ds_unwrap_refined(s, raw_inner_ty),
         }
-        let prop = ds_ty_schema(s, inner_ty, 0u64, mut deps)?
+        let prop = ds_ty_schema(s, raw_inner_ty, 0u64, mut deps)?
+        if !is_opt {
+            if f.refined is .Some(ref_info) {
+                if !(std.meta.ty_node(s, raw_inner_ty) is std.meta.TyNode.Named { def, .. }
+                    && std.meta.def_info(s, def).shape is std.meta.DefShape.Refined { .. }) {
+                    prop = ds_apply_refined_rule(s, inner_ty, ref_info.rule, move prop)
+                }
+            }
+        }
         if is_opt {
             prop = ds_make_nullable(move prop)
         }
@@ -555,7 +960,16 @@ priv fn ds_build_struct_json(
         if has_exact_len && exact_len < 0i64 {
             fail ds_refuse(f.name, "`len` must be non-negative")
         }
-        let eff_min_len = if min_len >= 0i64 { min_len } else { exact_len }
+        let has_non_empty = std.meta.attr_bool(f.attrs, "non_empty")?
+        let eff_min_len = if min_len >= 0i64 {
+            min_len
+        } else if exact_len >= 0i64 {
+            exact_len
+        } else if has_non_empty {
+            1i64
+        } else {
+            -1i64
+        }
         let eff_max_len = if max_len >= 0i64 { max_len } else { exact_len }
         if ds_is_string_ty(s, inner_ty) {
             if eff_min_len >= 0i64 {
@@ -630,7 +1044,13 @@ priv fn ds_build_enum_json(
     std.json.encode(std.json.ObjectBuilder.finish(move root))
 }
 
-priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+/// Shared compile-time implementation builder used by both `@derive(Schema)` and `@derive(Input)`.
+pub fn heme.internal.build_schema_impl_fns(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    schema_trait: std.meta.Def,
+    insert_fn: std.meta.Def,
+) -> Vec<std.meta.ImplFn> fails { std.meta.Refused } {
     let info = std.meta.def_info(s, s.target)
     let deps: Vec<std.meta.Ty> = []
     let json_text: str = match info.shape {
@@ -638,9 +1058,6 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         std.meta.DefShape.Enum { variants, .. } => ds_build_enum_json(info, variants)?,
         _ => fail ds_refuse("", "`Schema` can only be derived on a struct or unit enum"),
     }
-
-    let b = std.meta.builder(s)
-    let insert_fn = std.meta.declared_use(s, "heme.internal.insert_schema")?
 
     let name_body = std.meta.str_lit(mut b, info.name)
     let json_body = std.meta.str_lit(mut b, json_text)
@@ -659,7 +1076,7 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         let p0 = std.meta.param(mut b, 0u32)
         dep_calls.push(std.meta.trait_call_typed(
             mut b,
-            s.trait_def,
+            schema_trait,
             "register_schemas",
             [dep_ty],
             [std.meta.inout_arg(p0)],
@@ -676,14 +1093,18 @@ priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         std.meta.if_expr(mut b, insert_call, then_e, else_e)
     }
 
-    std.meta.emit(
-        b,
-        [
-            std.meta.ImplFn { name: "schema_name", overflow: .Default, body: name_body },
-            std.meta.ImplFn { name: "schema_json", overflow: .Default, body: json_body },
-            std.meta.ImplFn { name: "register_schemas", overflow: .Default, body: reg_body },
-        ],
-    )
+    [
+        std.meta.ImplFn { name: "schema_name", overflow: .Default, body: name_body },
+        std.meta.ImplFn { name: "schema_json", overflow: .Default, body: json_body },
+        std.meta.ImplFn { name: "register_schemas", overflow: .Default, body: reg_body },
+    ]
+}
+
+priv fn ds_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let insert_fn = std.meta.declared_use(s, "heme.internal.insert_schema")?
+    let fns = heme.internal.build_schema_impl_fns(s, mut b, s.trait_def, insert_fn)?
+    std.meta.emit(b, fns)
 }
 
 /// Compile-time deriver for `@derive(Schema)`.

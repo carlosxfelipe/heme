@@ -165,6 +165,16 @@ priv fn push_field_error(mut errs: Vec<FieldError>, field: str, move message: st
     errs.push(FieldError { field: field.clone(), messages: [move message] })
 }
 
+priv fn push_prefixed_error(
+    prefix: str,
+    field: str,
+    move message: str,
+    mut errs: Vec<FieldError>,
+) {
+    let full = heme.internal.val_child_prefix(prefix, field)
+    push_field_error(mut errs, full, move message)
+}
+
 pub fn heme.internal.val_child_prefix(prefix: str, field: str) -> str {
     if prefix.is_empty() { field.clone() } else { "${prefix}.${field}" }
 }
@@ -190,7 +200,14 @@ priv fn resolve_rule_msg(custom: str, rule: str, fallback: str) -> str {
         return fallback.clone()
     }
     let has_tagged: bool = false
-    for part in custom.split("|") {
+    let pos: u64 = 0u64
+    let len = custom.len()
+    while pos <= len {
+        let end: u64 = match (try custom.find_from("|", pos)) {
+            .Ok(sep) => sep,
+            .Err(_) => len,
+        }
+        let part = custom[pos..end]
         if (try part.find(":")) is .Ok(idx) {
             has_tagged = true
             let tag = part[..idx].trim()
@@ -198,6 +215,10 @@ priv fn resolve_rule_msg(custom: str, rule: str, fallback: str) -> str {
                 return part[(idx + 1u64)..].trim()
             }
         }
+        if end >= len {
+            break
+        }
+        pos = end + 1u64
     }
     if has_tagged { fallback.clone() } else { custom.clone() }
 }
@@ -331,11 +352,21 @@ pub struct heme.internal.IntSpec {
 }
 
 priv fn matches_one_of(val: str, allowed_csv: str) -> bool {
-    for part in allowed_csv.split(",") {
-        let candidate = part.trim()
+    let pos: u64 = 0u64
+    let len = allowed_csv.len()
+    while pos <= len {
+        let end: u64 = match (try allowed_csv.find_from(",", pos)) {
+            .Ok(sep) => sep,
+            .Err(_) => len,
+        }
+        let candidate = allowed_csv[pos..end].trim()
         if !candidate.is_empty() && candidate == val {
             return true
         }
+        if end >= len {
+            break
+        }
+        pos = end + 1u64
     }
     false
 }
@@ -345,45 +376,46 @@ priv fn check_str_rules(
     field: str,
     val: str,
     spec: heme.internal.StrSpec,
+    eff_required: bool,
+    eff_non_empty: bool,
     mut errs: Vec<FieldError>,
 ) {
-    let full = heme.internal.val_child_prefix(prefix, field)
     let trimmed = val.trim()
-    if spec.required && trimmed.is_empty() {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "required", "${field} is required"))
+    if eff_required && trimmed.is_empty() {
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "required", "${field} is required"), mut errs)
         return
     }
-    if spec.non_empty && trimmed.is_empty() {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "non_empty", "${field} must not be empty"))
+    if eff_non_empty && trimmed.is_empty() {
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "non_empty", "${field} must not be empty"), mut errs)
         return
     }
-    if !spec.required && !spec.non_empty && val.is_empty() {
+    if !eff_required && !eff_non_empty && val.is_empty() {
         return
     }
     let char_len = std.text.char_count(trimmed)
     if spec.exact_len >= 0i64 && char_len != spec.exact_len.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "len", "${field} must have length ${spec.exact_len}"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "len", "${field} must have length ${spec.exact_len}"), mut errs)
     }
     if spec.min_len >= 0i64 && char_len < spec.min_len.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "min_len", "${field} must be at least ${spec.min_len} characters"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "min_len", "${field} must be at least ${spec.min_len} characters"), mut errs)
     }
     if spec.max_len >= 0i64 && char_len > spec.max_len.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "max_len", "${field} must be at most ${spec.max_len} characters"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "max_len", "${field} must be at most ${spec.max_len} characters"), mut errs)
     }
     if spec.email && !is_valid_email(trimmed) {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "email", "${field} must be a valid email address"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "email", "${field} must be a valid email address"), mut errs)
     }
     if spec.url && !is_valid_url(trimmed) {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "url", "${field} must be a valid URL"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "url", "${field} must be a valid URL"), mut errs)
     }
     if spec.uuid && !is_valid_uuid(trimmed) {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "uuid", "${field} must be a valid UUID"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "uuid", "${field} must be a valid UUID"), mut errs)
     }
     if spec.date && !is_valid_date(trimmed) {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "date", "${field} must be a valid ISO date (YYYY-MM-DD)"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "date", "${field} must be a valid ISO date (YYYY-MM-DD)"), mut errs)
     }
     if !spec.one_of.is_empty() && !matches_one_of(trimmed, spec.one_of) {
-        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "one_of", "${field} must be one of: ${spec.one_of}"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "one_of", "${field} must be one of: ${spec.one_of}"), mut errs)
     }
 }
 
@@ -394,7 +426,7 @@ pub fn heme.internal.val_str(
     spec: heme.internal.StrSpec,
     mut errs: Vec<FieldError>,
 ) {
-    check_str_rules(prefix, field, val, spec, mut errs)
+    check_str_rules(prefix, field, val, spec, spec.required, spec.non_empty, mut errs)
 }
 
 pub fn heme.internal.val_opt_str(
@@ -407,17 +439,11 @@ pub fn heme.internal.val_opt_str(
     match val {
         .None => {
             if spec.required {
-                let full = heme.internal.val_child_prefix(prefix, field)
-                push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "required", "${field} is required"))
+                push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "required", "${field} is required"), mut errs)
             }
         },
         .Some(inner) => {
-            let eff_spec = heme.internal.StrSpec {
-                non_empty: spec.non_empty || spec.required,
-                required: false,
-                ..spec.clone()
-            }
-            check_str_rules(prefix, field, inner, eff_spec, mut errs)
+            check_str_rules(prefix, field, inner, spec, false, spec.non_empty || spec.required, mut errs)
         },
     }
 }
@@ -432,17 +458,11 @@ pub fn heme.internal.val_patch_str(
     match val {
         .Unchanged | .Clear => {
             if spec.required {
-                let full = heme.internal.val_child_prefix(prefix, field)
-                push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "required", "${field} is required"))
+                push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "required", "${field} is required"), mut errs)
             }
         },
         .Set { value } => {
-            let eff_spec = heme.internal.StrSpec {
-                non_empty: spec.non_empty || spec.required,
-                required: false,
-                ..spec.clone()
-            }
-            check_str_rules(prefix, field, value, eff_spec, mut errs)
+            check_str_rules(prefix, field, value, spec, false, spec.non_empty || spec.required, mut errs)
         },
     }
 }
@@ -455,12 +475,11 @@ pub fn heme.internal.val_i64(
     msg: str,
     mut errs: Vec<FieldError>,
 ) {
-    let full = heme.internal.val_child_prefix(prefix, field)
     if spec.has_min && val < spec.min_v {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "min", "${field} must be at least ${spec.min_v}"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "min", "${field} must be at least ${spec.min_v}"), mut errs)
     }
     if spec.has_max && val > spec.max_v {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "max", "${field} must be at most ${spec.max_v}"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "max", "${field} must be at most ${spec.max_v}"), mut errs)
     }
 }
 
@@ -472,12 +491,11 @@ pub fn heme.internal.val_u64(
     msg: str,
     mut errs: Vec<FieldError>,
 ) {
-    let full = heme.internal.val_child_prefix(prefix, field)
     if spec.has_min && spec.min_v > 0i64 && val < spec.min_v.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "min", "${field} must be at least ${spec.min_v}"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "min", "${field} must be at least ${spec.min_v}"), mut errs)
     }
     if spec.has_max && (spec.max_v < 0i64 || val > spec.max_v.to_u64()) {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "max", "${field} must be at most ${spec.max_v}"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "max", "${field} must be at most ${spec.max_v}"), mut errs)
     }
 }
 
@@ -492,8 +510,7 @@ pub fn heme.internal.val_opt_i64(
     match val {
         .None => {
             if spec.required {
-                let full = heme.internal.val_child_prefix(prefix, field)
-                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+                push_prefixed_error(prefix, field, resolve_rule_msg(msg, "required", "${field} is required"), mut errs)
             }
         },
         .Some(v) => heme.internal.val_i64(prefix, field, v, spec, msg, mut errs),
@@ -511,8 +528,7 @@ pub fn heme.internal.val_opt_u64(
     match val {
         .None => {
             if spec.required {
-                let full = heme.internal.val_child_prefix(prefix, field)
-                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+                push_prefixed_error(prefix, field, resolve_rule_msg(msg, "required", "${field} is required"), mut errs)
             }
         },
         .Some(v) => heme.internal.val_u64(prefix, field, v, spec, msg, mut errs),
@@ -528,8 +544,7 @@ pub fn heme.internal.val_opt_bool(
     mut errs: Vec<FieldError>,
 ) {
     if required && val is .None {
-        let full = heme.internal.val_child_prefix(prefix, field)
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "required", "${field} is required"), mut errs)
     }
 }
 
@@ -544,8 +559,7 @@ pub fn heme.internal.val_patch_i64(
     match val {
         .Unchanged | .Clear => {
             if spec.required {
-                let full = heme.internal.val_child_prefix(prefix, field)
-                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+                push_prefixed_error(prefix, field, resolve_rule_msg(msg, "required", "${field} is required"), mut errs)
             }
         },
         .Set { value } => heme.internal.val_i64(prefix, field, value, spec, msg, mut errs),
@@ -563,8 +577,7 @@ pub fn heme.internal.val_patch_u64(
     match val {
         .Unchanged | .Clear => {
             if spec.required {
-                let full = heme.internal.val_child_prefix(prefix, field)
-                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+                push_prefixed_error(prefix, field, resolve_rule_msg(msg, "required", "${field} is required"), mut errs)
             }
         },
         .Set { value } => heme.internal.val_u64(prefix, field, value, spec, msg, mut errs),
@@ -580,8 +593,7 @@ pub fn heme.internal.val_patch_bool(
     mut errs: Vec<FieldError>,
 ) {
     if required && !(val is .Set { .. }) {
-        let full = heme.internal.val_child_prefix(prefix, field)
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "required", "${field} is required"), mut errs)
     }
 }
 
@@ -597,13 +609,12 @@ pub fn heme.internal.val_refined(
     if ok {
         return
     }
-    let full = heme.internal.val_child_prefix(prefix, field)
     let fallback = if !rule.is_empty() {
         "${field} must satisfy ${ref_name} (${rule})"
     } else {
         "${field} failed ${ref_name} constraint"
     }
-    push_field_error(mut errs, full, resolve_rule_msg(msg, "refined", fallback))
+    push_prefixed_error(prefix, field, resolve_rule_msg(msg, "refined", fallback), mut errs)
 }
 
 pub fn heme.internal.val_vec_len(
@@ -617,19 +628,18 @@ pub fn heme.internal.val_vec_len(
     msg: str,
     mut errs: Vec<FieldError>,
 ) {
-    let full = heme.internal.val_child_prefix(prefix, field)
     if non_empty && count == 0u64 {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "non_empty", "${field} must not be empty"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "non_empty", "${field} must not be empty"), mut errs)
         return
     }
     if exact_len >= 0i64 && count != exact_len.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "len", "${field} must have ${exact_len} items"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "len", "${field} must have ${exact_len} items"), mut errs)
     }
     if min_len >= 0i64 && count < min_len.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "min_len", "${field} must have at least ${min_len} items"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "min_len", "${field} must have at least ${min_len} items"), mut errs)
     }
     if max_len >= 0i64 && count > max_len.to_u64() {
-        push_field_error(mut errs, full, resolve_rule_msg(msg, "max_len", "${field} must have at most ${max_len} items"))
+        push_prefixed_error(prefix, field, resolve_rule_msg(msg, "max_len", "${field} must have at most ${max_len} items"), mut errs)
     }
 }
 
@@ -714,14 +724,28 @@ priv fn dv_i64_lit(mut b: std.meta.Builder, v: i64) -> std.meta.Expr {
     std.meta.push_expr(mut b, std.meta.ExprNode.LitI64 { value: v })
 }
 
-priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+priv fn dv_normalize_one_of(raw: str) -> str {
+    let items: Vec<str> = []
+    for part in raw.split(",") {
+        let tok = part.trim()
+        if !tok.is_empty() {
+            items.push(tok)
+        }
+    }
+    std.text.join(items, ",")
+}
+
+/// Shared compile-time implementation builder used by both `@derive(Validate)` and `@derive(Input)`.
+pub fn heme.internal.build_validate_impl_fns(
+    s: std.meta.Schema,
+    mut b: std.meta.Builder,
+    validate_trait: std.meta.Def,
+) -> Vec<std.meta.ImplFn> fails { std.meta.Refused } {
     let info = std.meta.def_info(s, s.target)
     let fields: Vec<std.meta.Field> = match info.shape {
         std.meta.DefShape.Struct { fields, .. } => fields,
         _ => fail dv_refuse("", "`Validate` can only be derived on a struct"),
     }
-
-    let b = std.meta.builder(s)
     let ty_str_spec = std.meta.declared_use(s, "heme.internal.StrSpec")?
     let ty_int_spec = std.meta.declared_use(s, "heme.internal.IntSpec")?
     let ty_validator = std.meta.declared_use(s, "heme.Validator")?
@@ -772,7 +796,8 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         let has_url = std.meta.attr_bool(f.attrs, "url")?
         let has_uuid = std.meta.attr_bool(f.attrs, "uuid")?
         let has_date = std.meta.attr_bool(f.attrs, "date")?
-        let one_of_val = std.meta.attr_str(f.attrs, "one_of", "")?
+        let one_of_raw = std.meta.attr_str(f.attrs, "one_of", "")?
+        let one_of_val = if one_of_raw.is_empty() { "" } else { dv_normalize_one_of(one_of_raw) }
         let has_one_of = !one_of_val.is_empty()
         let has_nested = std.meta.attr_bool(f.attrs, "nested")?
         let custom_msg = std.meta.attr_str(f.attrs, "msg", "")?
@@ -904,7 +929,7 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
             )
             stmts.push(std.meta.trait_call_typed(
                 mut b,
-                s.trait_def,
+                validate_trait,
                 "validate_into",
                 [inner_ty],
                 [std.meta.read_arg(fld_e), std.meta.read_arg(child_pfx), std.meta.inout_arg(errs_p)],
@@ -1119,13 +1144,16 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         std.meta.block_tail(mut b, stmts, unit_e)
     }
 
-    std.meta.emit(
-        b,
-        [
-            std.meta.ImplFn { name: "validate_into", overflow: .Default, body },
-            std.meta.ImplFn { name: "check", overflow: .Default, body: check_body },
-        ],
-    )
+    [
+        std.meta.ImplFn { name: "validate_into", overflow: .Default, body },
+        std.meta.ImplFn { name: "check", overflow: .Default, body: check_body },
+    ]
+}
+
+priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let fns = heme.internal.build_validate_impl_fns(s, mut b, s.trait_def)?
+    std.meta.emit(b, fns)
 }
 
 /// Compile-time deriver for `@derive(heme.Validate)`.

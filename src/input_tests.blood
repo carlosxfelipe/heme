@@ -1,0 +1,83 @@
+namespace heme
+
+priv type InputPort = u16 where self >= 1u16 && self <= 65535u16
+
+@derive(std.Json, Input)
+priv struct InputNestedAddr {
+    @Input(example: "Campinas", non_empty: true, min_len: 2, max_len: 80)
+    pub city: str
+}
+
+@derive(std.Json, Input)
+priv struct UnifiedSignupIn {
+    /// Account email
+    @Input(example: "alice@example.com", non_empty: true, email: true)
+    pub email: str
+    @Input(example: "secret123", non_empty: true, min_len: 8, max_len: 64)
+    pub password: str
+    @Input(non_empty: true)
+    pub confirm_password: str
+    @Input(one_of: " email , sms ", msg: "one_of:Choose email or sms")
+    pub channel: str = "email"
+    pub port: InputPort = InputPort(443u16)
+    @Input(nested: true)
+    pub address: InputNestedAddr = InputNestedAddr { city: "Sao Paulo" }
+    @Input(date: true)
+    pub birth_date: std.FieldPatch<str> = .Unchanged
+}
+
+test "derive Input generates both Schema and Validate without duplicate attributes" {
+    assert Schema.schema_name<UnifiedSignupIn>() == "UnifiedSignupIn"
+    let reg = SchemaRegistry.new()
+    reg.add<UnifiedSignupIn>()
+    assert reg.schemas.contains("UnifiedSignupIn")
+    assert reg.schemas.contains("InputNestedAddr")
+
+    let doc = std.json.decode<std.json.Value>(Schema.schema_json<UnifiedSignupIn>())?
+    let props = doc.get("properties")?
+    assert props.get("email")?.get("description")?.as_str() == .Some("Account email")
+    assert props.get("email")?.get("example")?.as_str() == .Some("alice@example.com")
+    assert props.get("email")?.get("format")?.as_str() == .Some("email")
+    assert props.get("email")?.get("minLength")?.as_i64() == .Some(1i64)
+    assert props.get("password")?.get("minLength")?.as_i64() == .Some(8i64)
+    assert props.get("password")?.get("maxLength")?.as_i64() == .Some(64i64)
+    assert props.get("confirm_password")?.get("minLength")?.as_i64() == .Some(1i64)
+    assert props.get("channel")?.get("enum")?.at(0u64)?.as_str() == .Some("email")
+    assert props.get("channel")?.get("enum")?.at(1u64)?.as_str() == .Some("sms")
+    assert props.get("port")?.get("minimum")?.as_i64() == .Some(1i64)
+    assert props.get("port")?.get("maximum")?.as_i64() == .Some(65535i64)
+    assert props.get("address")?.get("$$ref")?.as_str() == .Some("#/components/schemas/InputNestedAddr")
+    assert props.get("birth_date")?.get("format")?.as_str() == .Some("date")
+
+    validate(UnifiedSignupIn {
+        email: "alice@example.com",
+        password: "strong-password",
+        confirm_password: "strong-password",
+        channel: "sms",
+        port: InputPort(8080u16),
+        address: InputNestedAddr { city: "Recife" },
+        birth_date: .Set { value: "1996-05-14" },
+    })?
+
+    let bad = try {
+        validate(UnifiedSignupIn {
+            email: "bad",
+            password: "short",
+            confirm_password: "",
+            channel: "push",
+            port: InputPort(80u16),
+            address: InputNestedAddr { city: "A" },
+            birth_date: .Set { value: "2023-02-29" },
+        })?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+    assert bad.status == 422u16
+    assert !bad.messages_for("email").is_empty()
+    assert !bad.messages_for("password").is_empty()
+    assert !bad.messages_for("confirm_password").is_empty()
+    assert bad.messages_for("channel") == ["Choose email or sms"]
+    assert !bad.messages_for("address.city").is_empty()
+    assert !bad.messages_for("birth_date").is_empty()
+}

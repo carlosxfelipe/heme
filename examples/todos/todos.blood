@@ -34,22 +34,20 @@ pub struct ListTodosQuery {
 }
 
 /// Payload for creating a new todo.
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct CreateTodo {
     /// Task title (at least 3 characters)
-    @heme.Schema(example: "Ship Blood API", min_len: 3, max_len: 120)
-    @heme.Validate(non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
+    @heme.Input(example: "Ship Blood API", non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
     pub title: str
     /// Task priority
     pub priority: Priority = .Normal
 }
 
 /// Payload for replacing an existing todo.
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct UpdateTodo {
     /// Task title (at least 3 characters)
-    @heme.Schema(example: "Review pull requests", min_len: 3, max_len: 120)
-    @heme.Validate(non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
+    @heme.Input(example: "Review pull requests", non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
     pub title: str
     /// Task priority
     pub priority: Priority
@@ -58,11 +56,10 @@ pub struct UpdateTodo {
 }
 
 /// Payload for partially updating an existing todo.
-@derive(std.Json, heme.Schema, heme.Validate)
+@derive(std.Json, heme.Input)
 pub struct PatchTodo {
     /// Updated task title
-    @heme.Schema(min_len: 3, max_len: 120)
-    @heme.Validate(non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
+    @heme.Input(non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
     pub title: Option<str> = .None
     /// Updated task priority
     pub priority: Option<Priority> = .None
