@@ -14,17 +14,15 @@
 
 </div>
 
-FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.26`), featuring:
+FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.0.26`), featuring:
 
-- **Declarative typed routes** via `@derive(http.Api)`
-- **Zero-duplication OpenAPI 3.1.0 schemas & contract checks** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`), deprecation metadata (`sunset`, `replacement`), and `check_openapi_contract` breaking-change detection
-- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `date`, `one_of`, `nested`, struct-level `check: my_fn` via `Validator`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
-- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` with CIDR `trusted_proxies`, `TrustedHostApp`, `ApiVersionApp` with `Deprecation`/`Sunset`/`Link`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CacheControlApp`/`CachePolicy`, `CompressApp`, `CsrfApp` with Fetch Metadata & Bearer exemption, `HmacAuthApp`, `SessionApp`, `bearer_token`, `real_client_ip`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
-- **Binary-safe `Multipart` uploads & `StaticFilesApp`** via `Multipart.parse` / `Multipart.from_request` (`422` validation) and the optional `heme_static` package (`packages/static`) with traversal jail, `ETag`/`304`, and `Range` `206`/`416`
-- **Streaming & Server-Sent Events (SSE)** via `SseStream`, `ChunkStream` (NDJSON & binary), `parse_sse_events`, `last_event_id`, `sse_write_json`, and `OperationDoc.sse` (`text/event-stream` in OpenAPI 3.1)
-- **Scalar API Reference & `TestClient`** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, privacy defaults (`telemetry: false`, disabled agent/MCP), strict CSP (`connect_src`), security headers, plus FastAPI-style in-memory `TestClient` (cookie jar, Bearer, JSON helpers)
-- **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
-- **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC + Django-styled `/admin` (`admin/`), and Scalar docs
+- **Declarative typed routes & clients** via `@derive(http.Api)`
+- **Automatic OpenAPI 3.1.0 & contract checks** via compile-time `@derive(heme.Schema)` and `check_openapi_contract`
+- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (including `one_of` and cross-field `check:` validators), `422` JSON responses, and `HttpException`
+- **Hardened Scalar API docs** at `/docs` with `ETag`/`304`, SRI, strict CSP, and privacy-first defaults
+- **Composable `http.App` middlewares** for security (`TrustedHostApp`, `CsrfApp`, `SecurityHeadersApp`, `HmacAuthApp`, `CorsApp`), auth & sessions (`ScopedAuthGuardApp`, `SessionApp`), CIDR-aware rate limiting, caching/compression, API versioning, and observability
+- **Uploads, static files & streaming** via binary-safe `Multipart`, `StaticFilesApp` (`Range`/`ETag`), SSE (`SseStream`), and NDJSON/binary `ChunkStream`
+- **Zero-socket testing** via FastAPI-style `TestClient` (cookies, Bearer, JSON) and `http.Call.Loopback`
 
 ## Installation (New Project)
 
@@ -99,12 +97,13 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     }
 }
 
-test "hello loopback" {
-    let res = provide { HelloApiImpl, HelloApi.Http.App, http.Call.Loopback } {
-        let client = HelloApi.Http.Client { base: "http://local" }
-        client.hello()?
+test "hello with TestClient" {
+    provide { HelloApiImpl, HelloApi.Http.App } {
+        let client = heme.TestClient.new()
+        let resp = client.get("/")
+        assert resp.status == 200u16
+        assert resp.json<HelloResponse>()?.message == "Hello from Heme!"
     }
-    assert res.message == "Hello from Heme!"
 }
 ```
 

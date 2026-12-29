@@ -41,17 +41,6 @@ priv fn make_test_db() -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.
     db
 }
 
-priv fn json_headers(token: str = "") -> str {
-    if token.is_empty() {
-        "Content-Type: application/json\r\n"
-    } else {
-        "Authorization: Bearer ${token}\r\nContent-Type: application/json\r\n"
-    }
-}
-
-priv fn body_str(resp: http.Response) -> str fails { std.Malformed } {
-    std.text.from_utf8_slice(resp.body.as_bytes())?
-}
 
 priv fn expect_field_str(json_body: str, key: str) -> str fails { std.json.Bad, std.NotFound } {
     let doc = std.json.Doc.parse(json_body)?
@@ -163,35 +152,37 @@ test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
         } {
-            let health = http.call(.Get, "/api/health")
+            let client = heme.TestClient.new()
+
+            let health = client.get("/api/health")
             assert health.status == 200u16
-            assert body_str(health)? == "{\"status\":\"ok\"}"
+            assert health.text()? == "{\"status\":\"ok\"}"
             assert health.header("X-Content-Type-Options") == .Some("nosniff")
             assert health.header("X-Frame-Options") == .Some("DENY")
             assert health.header("Referrer-Policy") == .Some("no-referrer")
             assert health.header("X-Request-Id") == .Some("req-1")
 
-            let ping = http.call(.Get, "/api/v1/core/ping", "X-Request-Id: custom-trace-99\r\n")
+            let ping = client.get("/api/v1/core/ping", [("X-Request-Id", "custom-trace-99")])
             assert ping.status == 200u16
-            assert body_str(ping)? == "{\"ping\":\"pong\"}"
+            assert ping.text()? == "{\"ping\":\"pong\"}"
             assert ping.header("X-Request-Id") == .Some("custom-trace-99")
 
-            let spec_resp = http.call(.Get, "/api/v1/openapi.json")
+            let spec_resp = client.get("/api/v1/openapi.json")
             assert spec_resp.status == 200u16
-            let spec_text = body_str(spec_resp)?
+            let spec_text = spec_resp.text()?
             assert spec_text.contains("\"bearerAuth\"")
             assert spec_text.contains("\"bearerFormat\":\"JWT\"")
             assert spec_text.contains("\"/api/v1/auth/me\"")
             assert spec_text.contains("\"/api/v1/admin/users/{user_id}\"")
 
-            let gz_spec = http.call(.Get, "/api/v1/openapi.json", "Accept-Encoding: gzip\r\n")
+            let gz_spec = client.get("/api/v1/openapi.json", [("Accept-Encoding", "gzip")])
             assert gz_spec.status == 200u16
             assert gz_spec.header("Content-Encoding") == .Some("gzip")
             assert gz_spec.header("X-Request-Id") == .Some("req-3")
 
-            let docs_resp = http.call(.Get, "/api/v1/docs")
+            let docs_resp = client.get("/api/v1/docs")
             assert docs_resp.status == 200u16
-            let docs_html = body_str(docs_resp)?
+            let docs_html = docs_resp.text()?
             assert docs_html.contains("Heme Auth API")
             assert docs_html.contains("/api/v1/openapi.json")
         }
@@ -224,142 +215,123 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
         } {
-            let weak_reg = http.call(
-                .Post,
+            let anon = heme.TestClient.new()
+            anon.set_header("Content-Type", "application/json")
+
+            let weak_reg = anon.post(
                 "/api/v1/auth/register",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"name\":\"Alice\",\"password\":\"123456\"}",
             )
             assert weak_reg.status == 422u16
 
-            let reg = http.call(
-                .Post,
+            let reg = anon.post(
                 "/api/v1/auth/register",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"name\":\"Alice\",\"password\":\"StrongPass#2026\",\"birth_date\":\"1995-05-10\"}",
             )
             assert reg.status == 201u16
-            let reg_body = body_str(reg)?
+            let reg_body = reg.text()?
             let access1 = expect_field_str(reg_body, "access")?
             let refresh1 = expect_field_str(reg_body, "refresh")?
 
-            let dup_reg = http.call(
-                .Post,
+            let dup_reg = anon.post(
                 "/api/v1/auth/register",
-                json_headers(),
                 "{\"email\":\"ALICE@example.com\",\"name\":\"Alice2\",\"password\":\"StrongPass#2026\"}",
             )
             assert dup_reg.status == 409u16
 
-            let unauth_me = http.call(.Get, "/api/v1/auth/me")
+            let unauth_me = anon.get("/api/v1/auth/me")
             assert unauth_me.status == 401u16
 
-            let refresh_as_access = http.call(.Get, "/api/v1/auth/me", json_headers(refresh1))
+            let refresh_probe = heme.TestClient.new()
+            refresh_probe.set_bearer(refresh1)
+            let refresh_as_access = refresh_probe.get("/api/v1/auth/me")
             assert refresh_as_access.status == 401u16
 
-            let me_ok = http.call(.Get, "/api/v1/auth/me", json_headers(access1))
+            let alice = heme.TestClient.new()
+            alice.set_bearer(access1)
+            alice.set_header("Content-Type", "application/json")
+
+            let me_ok = alice.get("/api/v1/auth/me")
             assert me_ok.status == 200u16
-            assert body_str(me_ok)?.contains("\"birth_date\":\"1995-05-10\"")
+            assert me_ok.text()?.contains("\"birth_date\":\"1995-05-10\"")
 
             // Omitting birth_date must keep the existing value
-            let patch_name = http.call(
-                .Patch,
+            let patch_name = alice.patch(
                 "/api/v1/auth/me",
-                json_headers(access1),
                 "{\"name\":\"Alice Updated\"}",
             )
             assert patch_name.status == 200u16
-            let patch_name_body = body_str(patch_name)?
+            let patch_name_body = patch_name.text()?
             assert patch_name_body.contains("Alice Updated")
             assert patch_name_body.contains("\"birth_date\":\"1995-05-10\"")
 
             // Explicit null clears birth_date
-            let patch_clear = http.call(
-                .Patch,
+            let patch_clear = alice.patch(
                 "/api/v1/auth/me",
-                json_headers(access1),
                 "{\"birth_date\":null}",
             )
             assert patch_clear.status == 200u16
-            assert !body_str(patch_clear)?.contains("1995-05-10")
+            assert !patch_clear.text()?.contains("1995-05-10")
 
             // Login errors & success
-            let bad_login = http.call(
-                .Post,
+            let bad_login = anon.post(
                 "/api/v1/auth/login",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"password\":\"WrongPass#999\"}",
             )
             assert bad_login.status == 401u16
 
-            let unknown_login = http.call(
-                .Post,
+            let unknown_login = anon.post(
                 "/api/v1/auth/login",
-                json_headers(),
                 "{\"email\":\"nobody@example.com\",\"password\":\"StrongPass#2026\"}",
             )
             assert unknown_login.status == 401u16
 
             // Refresh token rotation
-            let rotated = http.call(
-                .Post,
+            let rotated = anon.post(
                 "/api/v1/auth/refresh",
-                json_headers(),
                 "{\"refresh\":\"${refresh1}\"}",
             )
             assert rotated.status == 200u16
-            let rot_body = body_str(rotated)?
+            let rot_body = rotated.text()?
             let access2 = expect_field_str(rot_body, "access")?
             let refresh2 = expect_field_str(rot_body, "refresh")?
             assert refresh2 != refresh1
 
-            let reuse_old = http.call(
-                .Post,
+            let reuse_old = anon.post(
                 "/api/v1/auth/refresh",
-                json_headers(),
                 "{\"refresh\":\"${refresh1}\"}",
             )
             assert reuse_old.status == 401u16
 
-            let verify_ok = http.call(
-                .Post,
+            let verify_ok = anon.post(
                 "/api/v1/token/verify",
-                json_headers(),
                 "{\"token\":\"${access2}\"}",
             )
             assert verify_ok.status == 200u16 || verify_ok.status == 204u16
 
             // Logout blacklists refresh2
-            let logout_resp = http.call(
-                .Post,
+            let logout_resp = anon.post(
                 "/api/v1/auth/logout",
-                json_headers(),
                 "{\"refresh\":\"${refresh2}\"}",
             )
             assert logout_resp.status == 200u16
 
-            let verify_revoked = http.call(
-                .Post,
+            let verify_revoked = anon.post(
                 "/api/v1/token/verify",
-                json_headers(),
                 "{\"token\":\"${refresh2}\"}",
             )
             assert verify_revoked.status == 401u16
 
             // Re-login to get an active refresh3, then reset password via OTP -> revokes refresh3
-            let relogin = http.call(
-                .Post,
+            let relogin = anon.post(
                 "/api/v1/auth/login",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"password\":\"StrongPass#2026\"}",
             )
             assert relogin.status == 200u16
-            let refresh3 = expect_field_str(body_str(relogin)?, "refresh")?
+            let refresh3 = expect_field_str(relogin.text()?, "refresh")?
 
-            let forgot = http.call(
-                .Post,
+            let forgot = anon.post(
                 "/api/v1/auth/forgot-password",
-                json_headers(),
                 "{\"email\":\"alice@example.com\"}",
             )
             assert forgot.status == 200u16
@@ -369,34 +341,26 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
                 list[0u64].otp.clone()
             })
 
-            let bad_otp = http.call(
-                .Post,
+            let bad_otp = anon.post(
                 "/api/v1/auth/reset-password",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"otp\":\"000000\",\"new_password\":\"NewStrong#2026\"}",
             )
             assert bad_otp.status == 400u16
 
-            let reset_ok = http.call(
-                .Post,
+            let reset_ok = anon.post(
                 "/api/v1/auth/reset-password",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"otp\":\"${otp_code}\",\"new_password\":\"NewStrong#2026\"}",
             )
             assert reset_ok.status == 200u16
 
-            let revoked_after_reset = http.call(
-                .Post,
+            let revoked_after_reset = anon.post(
                 "/api/v1/auth/refresh",
-                json_headers(),
                 "{\"refresh\":\"${refresh3}\"}",
             )
             assert revoked_after_reset.status == 401u16
 
-            let new_login = http.call(
-                .Post,
+            let new_login = anon.post(
                 "/api/v1/auth/login",
-                json_headers(),
                 "{\"email\":\"alice@example.com\",\"password\":\"NewStrong#2026\"}",
             )
             assert new_login.status == 200u16
@@ -436,107 +400,97 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
             let admin = AuthStore.create_user("admin-1", "admin@example.com", admin_hash, "Admin", .None, true, true, now)?
             let member = AuthStore.create_user("user-1", "member@example.com", user_hash, "Member", .None, false, false, now)?
 
-            let admin_login = http.call(
-                .Post,
+            let anon = heme.TestClient.new()
+            anon.set_header("Content-Type", "application/json")
+
+            let admin_login = anon.post(
                 "/api/v1/token/pair",
-                json_headers(),
                 "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}",
             )
             assert admin_login.status == 200u16
-            let admin_tok = expect_field_str(body_str(admin_login)?, "access")?
+            let admin_tok = expect_field_str(admin_login.text()?, "access")?
 
-            let member_login = http.call(
-                .Post,
+            let member_login = anon.post(
                 "/api/v1/token/pair",
-                json_headers(),
                 "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}",
             )
             assert member_login.status == 200u16
-            let member_body = body_str(member_login)?
+            let member_body = member_login.text()?
             let member_tok = expect_field_str(member_body, "access")?
             let member_ref = expect_field_str(member_body, "refresh")?
 
+            let admin_client = heme.TestClient.new()
+            admin_client.set_bearer(admin_tok)
+            admin_client.set_header("Content-Type", "application/json")
+
+            let member_client = heme.TestClient.new()
+            member_client.set_bearer(member_tok)
+
             // Non-admin receives 403 on admin routes
-            let forbidden = http.call(.Get, "/api/v1/admin/users", json_headers(member_tok))
+            let forbidden = member_client.get("/api/v1/admin/users")
             assert forbidden.status == 403u16
 
             // Admin lists & filters
-            let list_resp = http.call(.Get, "/api/v1/admin/users?q=member&is_active=true", json_headers(admin_tok))
+            let list_resp = admin_client.get("/api/v1/admin/users?q=member&is_active=true")
             assert list_resp.status == 200u16
-            let list_body = body_str(list_resp)?
+            let list_body = list_resp.text()?
             assert list_body.contains("\"total\":1")
             assert list_body.contains("member@example.com")
 
             // Self-modification & self-delete protections
-            let self_demote = http.call(
-                .Patch,
+            let self_demote = admin_client.patch(
                 "/api/v1/admin/users/${admin.id}",
-                json_headers(admin_tok),
                 "{\"is_staff\":false}",
             )
             assert self_demote.status == 400u16
 
-            let self_del = http.call(.Delete, "/api/v1/admin/users/${admin.id}", json_headers(admin_tok))
+            let self_del = admin_client.delete("/api/v1/admin/users/${admin.id}")
             assert self_del.status == 400u16
 
             // Admin deactivates member -> member /me fails 401
-            let deact = http.call(
-                .Patch,
+            let deact = admin_client.patch(
                 "/api/v1/admin/users/${member.id}",
-                json_headers(admin_tok),
                 "{\"is_active\":false,\"name\":\"Member Inactive\"}",
             )
             assert deact.status == 200u16
-            assert body_str(deact)?.contains("\"is_active\":false")
+            assert deact.text()?.contains("\"is_active\":false")
 
-            let inactive_me = http.call(.Get, "/api/v1/auth/me", json_headers(member_tok))
+            let inactive_me = member_client.get("/api/v1/auth/me")
             assert inactive_me.status == 401u16
 
             // Reactivate + reset password + revoke sessions
-            let react = http.call(
-                .Patch,
+            let react = admin_client.patch(
                 "/api/v1/admin/users/${member.id}",
-                json_headers(admin_tok),
                 "{\"is_active\":true}",
             )
             assert react.status == 200u16
 
-            let admin_reset = http.call(
-                .Post,
+            let admin_reset = admin_client.post(
                 "/api/v1/admin/users/${member.id}/reset-password",
-                json_headers(admin_tok),
                 "{\"new_password\":\"AdminReset#2026\",\"revoke_sessions\":true}",
             )
             assert admin_reset.status == 200u16
 
-            let old_ref_check = http.call(
-                .Post,
+            let old_ref_check = anon.post(
                 "/api/v1/token/verify",
-                json_headers(),
                 "{\"token\":\"${member_ref}\"}",
             )
             assert old_ref_check.status == 401u16
 
-            let new_member_login = http.call(
-                .Post,
+            let new_member_login = anon.post(
                 "/api/v1/auth/login",
-                json_headers(),
                 "{\"email\":\"member@example.com\",\"password\":\"AdminReset#2026\"}",
             )
             assert new_member_login.status == 200u16
 
-            let revoke_resp = http.call(
-                .Post,
-                "/api/v1/admin/users/${member.id}/revoke-sessions",
-                json_headers(admin_tok),
-            )
+            let revoke_resp = admin_client.post("/api/v1/admin/users/${member.id}/revoke-sessions")
             assert revoke_resp.status == 200u16
-            assert body_str(revoke_resp)?.contains("\"revoked_count\":1")
+            assert revoke_resp.text()?.contains("\"revoked_count\":1")
 
-            let del_resp = http.call(.Delete, "/api/v1/admin/users/${member.id}", json_headers(admin_tok))
+            let del_resp = admin_client.delete("/api/v1/admin/users/${member.id}")
             assert del_resp.status == 204u16
 
-            let after_del = http.call(.Get, "/api/v1/admin/users/${member.id}", json_headers(admin_tok))
+            let after_del = admin_client.get("/api/v1/admin/users/${member.id}")
             assert after_del.status == 404u16
         }
     }
@@ -646,43 +600,50 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             (try std.sys.Fs.write("/srv/admin/admin.css", std.bytes.of_str("body{margin:0}")))?
             (try std.sys.Fs.write("/srv/admin/admin.js", std.bytes.of_str("console.log('admin')")))?
 
-            let root = http.call(.Get, "/")
+            let client = heme.TestClient.new()
+
+            let root = client.get("/")
             assert root.status == 302u16
             assert root.header("Location") == .Some("/admin")
 
-            let idx = http.call(.Get, "/admin")
+            let idx = client.get("/admin")
             assert idx.status == 200u16
-            assert idx.content_type == "text/html; charset=utf-8"
-            assert body_str(idx)?.contains("Admin Panel")
+            assert idx.raw.content_type == "text/html; charset=utf-8"
+            assert idx.text()?.contains("Admin Panel")
 
-            let css = http.call(.Get, "/admin/admin.css")
+            let css = client.get("/admin/admin.css")
             assert css.status == 200u16
-            assert css.content_type == "text/css; charset=utf-8"
+            assert css.raw.content_type == "text/css; charset=utf-8"
 
-            let js = http.call(.Get, "/admin/admin.js")
+            let js = client.get("/admin/admin.js")
             assert js.status == 200u16
-            assert js.content_type == "text/javascript; charset=utf-8"
+            assert js.raw.content_type == "text/javascript; charset=utf-8"
 
-            let trav = http.call(.Get, "/admin/%2e%2e/secret")
+            let trav = client.get("/admin/%2e%2e/secret")
             assert trav.status == 400u16
 
             let now = now_unix_s()
             let _ = AuthStore.create_user("admin-1", "admin@example.com", admin_hash, "Admin", .None, true, true, now)?
             let member = AuthStore.create_user("user-1", "member@example.com", user_hash, "Member", .None, false, false, now)?
 
-            let admin_login = http.call(.Post, "/api/v1/auth/login", json_headers(), "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}")
-            let admin_tok = expect_field_str(body_str(admin_login)?, "access")?
-            let member_login = http.call(.Post, "/api/v1/auth/login", json_headers(), "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}")
-            let member_tok = expect_field_str(body_str(member_login)?, "access")?
+            client.set_header("Content-Type", "application/json")
+            let admin_login = client.post("/api/v1/auth/login", "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}")
+            let admin_tok = expect_field_str(admin_login.text()?, "access")?
+            let member_login = client.post("/api/v1/auth/login", "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}")
+            let member_tok = expect_field_str(member_login.text()?, "access")?
 
-            let _ = http.call(.Post, "/api/v1/auth/forgot-password", json_headers(), "{\"email\":\"member@example.com\"}")
+            let _ = client.post("/api/v1/auth/forgot-password", "{\"email\":\"member@example.com\"}")
 
-            let forbidden = http.call(.Get, "/api/v1/admin/users/${member.id}/activity", json_headers(member_tok))
+            let member_client = heme.TestClient.new()
+            member_client.set_bearer(member_tok)
+            let forbidden = member_client.get("/api/v1/admin/users/${member.id}/activity")
             assert forbidden.status == 403u16
 
-            let act = http.call(.Get, "/api/v1/admin/users/${member.id}/activity", json_headers(admin_tok))
+            let admin_client = heme.TestClient.new()
+            admin_client.set_bearer(admin_tok)
+            let act = admin_client.get("/api/v1/admin/users/${member.id}/activity")
             assert act.status == 200u16
-            let act_body = body_str(act)?
+            let act_body = act.text()?
             assert act_body.contains("\"tokens\":[")
             assert act_body.contains("\"otps\":[")
             assert act_body.contains("\"status\":\"active\"")

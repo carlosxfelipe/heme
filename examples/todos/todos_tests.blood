@@ -64,41 +64,37 @@ test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around
     }
 
     provide { TodosInMemory, TodosApi.Http.App, heme.DocsApp(spec, opts) } {
-        let root_resp = http.call(.Get, "/")
+        let client = heme.TestClient.new()
+
+        let root_resp = client.get("/")
         assert root_resp.status == 302u16
         assert root_resp.header("Location") == .Some("/docs")
 
-        let docs_resp = http.call(.Get, "/docs")
+        let docs_resp = client.get("/docs")
         assert docs_resp.status == 200u16
         assert docs_resp.header("X-Frame-Options") == .Some("DENY")
-        let docs_html = std.text.from_utf8_slice(docs_resp.body.as_bytes())?
+        let docs_html = docs_resp.text()?
         assert docs_html.contains("Heme — Todos API")
         assert docs_html.contains("/openapi.json")
         assert docs_html.contains("fastify")
 
-        let spec_resp = http.call(.Get, "/openapi.json")
+        let spec_resp = client.get("/openapi.json")
         assert spec_resp.status == 200u16
-        let spec_body = std.text.from_utf8_slice(spec_resp.body.as_bytes())?
+        let spec_body = spec_resp.text()?
         assert spec_body.contains("\"openapi\":\"3.1.0\"")
         assert spec_body.contains("/todos/{id}")
 
-        let todos_resp = http.call(.Get, "/todos")
+        let todos_resp = client.get("/todos")
         assert todos_resp.status == 200u16
         assert todos_resp.header("Access-Control-Allow-Origin") == .Some("*")
 
-        let preflight = http.call(.Options, "/todos")
+        let preflight = client.options("/todos")
         assert preflight.status == 204u16
         assert preflight.header("Access-Control-Allow-Methods") is .Some(_)
 
-        let bad_create = http.call(
-            .Post,
-            "/todos",
-            "Content-Type: application/json\r\n",
-            r#"{"title":"ab"}"#,
-        )
+        let bad_create = client.post_json("/todos", CreateTodo { title: "ab" })
         assert bad_create.status == 422u16
-        let err_json = std.text.from_utf8_slice(bad_create.body.as_bytes())?
-        assert err_json.contains("Title must be at least 3 characters")
+        assert bad_create.text()?.contains("Title must be at least 3 characters")
     }
 }
 
@@ -116,17 +112,18 @@ test "Todos production middleware stack enforces BodyLimit, Compress, SecurityHe
         heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
         heme.RequestIdApp,
     } {
-        let gz_spec = http.call(.Get, "/openapi.json", "Accept-Encoding: gzip\r\n")
+        let client = heme.TestClient.new()
+
+        let gz_spec = client.get("/openapi.json", [("Accept-Encoding", "gzip")])
         assert gz_spec.status == 200u16
         assert gz_spec.header("Content-Encoding") == .Some("gzip")
         assert gz_spec.header("X-Request-Id") == .Some("req-1")
         assert gz_spec.header("X-Content-Type-Options") == .Some("nosniff")
 
-        let too_big = http.call(
-            .Post,
+        let too_big = client.post(
             "/todos",
-            "Content-Type: application/json\r\n",
             "{\"title\":\"${"x".repeat(80u64)}\"}",
+            [("Content-Type", "application/json")],
         )
         assert too_big.status == 413u16
         assert too_big.header("X-Request-Id") == .Some("req-2")
@@ -153,24 +150,26 @@ test "Todos StaticFilesApp serves /app assets (MemFs) and TodosRootRedirectApp r
         (try std.sys.Fs.write("/srv/todos/app.css", std.bytes.of_str("body{margin:0}")))?
         (try std.sys.Fs.write("/srv/todos/app.js", std.bytes.of_str("console.log('todos')")))?
 
-        let root_redir = http.call(.Get, "/")
+        let client = heme.TestClient.new()
+
+        let root_redir = client.get("/")
         assert root_redir.status == 302u16
         assert root_redir.header("Location") == .Some("/app")
 
-        let page = http.call(.Get, "/app")
+        let page = client.get("/app")
         assert page.status == 200u16
-        assert page.content_type == "text/html; charset=utf-8"
-        assert std.text.from_utf8_slice(page.body.as_bytes())? == "<h1>Todos App</h1>"
+        assert page.raw.content_type == "text/html; charset=utf-8"
+        assert page.text()? == "<h1>Todos App</h1>"
 
-        let css = http.call(.Get, "/app/app.css")
+        let css = client.get("/app/app.css")
         assert css.status == 200u16
-        assert css.content_type == "text/css; charset=utf-8"
+        assert css.raw.content_type == "text/css; charset=utf-8"
 
-        let js = http.call(.Get, "/app/app.js")
+        let js = client.get("/app/app.js")
         assert js.status == 200u16
-        assert js.content_type == "text/javascript; charset=utf-8"
+        assert js.raw.content_type == "text/javascript; charset=utf-8"
 
-        let trav = http.call(.Get, "/app/%2e%2e/secret")
+        let trav = client.get("/app/%2e%2e/secret")
         assert trav.status == 400u16
     }
 }

@@ -1,16 +1,5 @@
-/// Zero-socket loopback + `std.sys.MemFs` tests for `examples/streaming`.
+/// Zero-socket `heme.TestClient` and `std.sys.MemFs` tests for `examples/streaming`.
 namespace streaming_example
-
-priv fn extract_cookie(resp: http.Response, name: str) -> str {
-    let sc = resp.header("Set-Cookie") ?? ""
-    let prefix = "${name}="
-    let start = try { sc.find(prefix)? } catch { NotFound => return "" }
-    let rest = sc[(start + prefix.len())..]
-    match (try rest.find(";")) {
-        .Ok(semi) => rest[..semi].clone(),
-        .Err(_) => rest.clone(),
-    }
-}
 
 test "StreamingApi serves SSE with Last-Event-ID resume, POST publish, and NDJSON ChunkStream" {
     let spec = streaming_openapi_json()
@@ -27,38 +16,39 @@ test "StreamingApi serves SSE with Last-Event-ID resume, POST publish, and NDJSO
         heme.DocsApp(spec, docs_opts),
         heme.CompressApp(heme.CompressConfig { min_bytes: 32u64, level: 6u8 }),
     } {
+        let client = heme.TestClient.new()
+
         // Full SSE stream bypasses gzip compression.
-        let full = http.call(.Get, "/events", "Accept-Encoding: gzip\r\n")
+        let full = client.get("/events", [("Accept-Encoding", "gzip")])
         assert full.status == 200u16
-        assert full.content_type.starts_with("text/event-stream")
+        assert full.raw.content_type.starts_with("text/event-stream")
         assert full.header("Content-Encoding") is .None
-        let all_events = heme.parse_sse_events(std.text.from_utf8_slice(full.body.as_bytes())?)?
+        let all_events = heme.parse_sse_events(full.text()?)?
         assert all_events.len() == 3u64
         assert all_events[0u64].id == "1"
         assert all_events[2u64].id == "3"
 
         // Publish event #4 and resume from Last-Event-ID: 2.
-        let pub_resp = http.call(
-            .Post,
+        let pub_resp = client.post(
             "/events",
-            "Content-Type: application/json\r\n",
             r#"{"topic":"scale","payload":"replicas=3"}"#,
+            [("Content-Type", "application/json")],
         )
         assert pub_resp.status == 201u16
 
-        let resumed = http.call(.Get, "/events", "Last-Event-ID: 2\r\n")
+        let resumed = client.get("/events", [("Last-Event-ID", "2")])
         assert resumed.status == 200u16
-        let res_events = heme.parse_sse_events(std.text.from_utf8_slice(resumed.body.as_bytes())?)?
+        let res_events = heme.parse_sse_events(resumed.text()?)?
         assert res_events.len() == 2u64
         assert res_events[0u64].id == "3"
         assert res_events[1u64].id == "4"
         assert res_events[1u64].event == "scale"
 
         // NDJSON ChunkStream includes all 4 events.
-        let ndjson = http.call(.Get, "/events.ndjson")
+        let ndjson = client.get("/events.ndjson")
         assert ndjson.status == 200u16
-        assert ndjson.content_type == "application/x-ndjson; charset=utf-8"
-        let nd_text = std.text.from_utf8_slice(ndjson.body.as_bytes())?
+        assert ndjson.raw.content_type == "application/x-ndjson; charset=utf-8"
+        let nd_text = ndjson.text()?
         let lines = nd_text.trim().split("\n")
         assert lines.len() == 4u64
         assert lines[3u64].contains("\"payload\":\"replicas=3\"")
@@ -93,61 +83,57 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
         (try std.sys.Fs.write("/srv/public/app.css", std.bytes.of_str("body{margin:0}")))?
         (try std.sys.Fs.write("/srv/public/app.js", std.bytes.of_str("console.log('streaming')")))?
 
+        let http_client = heme.TestClient.new()
+
         // Root redirect + Static UI + traversal block
-        let root_redir = http.call(.Get, "/")
+        let root_redir = http_client.get("/")
         assert root_redir.status == 302u16
         assert root_redir.header("Location") == .Some("/app")
 
-        let page = http.call(.Get, "/app")
+        let page = http_client.get("/app")
         assert page.status == 200u16
-        assert page.content_type == "text/html; charset=utf-8"
-        assert std.text.from_utf8_slice(page.body.as_bytes())? == "<h1>Streaming UI</h1>"
+        assert page.raw.content_type == "text/html; charset=utf-8"
+        assert page.text()? == "<h1>Streaming UI</h1>"
 
-        let css = http.call(.Get, "/app/app.css")
+        let css = http_client.get("/app/app.css")
         assert css.status == 200u16
-        assert css.content_type == "text/css; charset=utf-8"
+        assert css.raw.content_type == "text/css; charset=utf-8"
 
-        let js = http.call(.Get, "/app/app.js")
+        let js = http_client.get("/app/app.js")
         assert js.status == 200u16
-        assert js.content_type == "text/javascript; charset=utf-8"
+        assert js.raw.content_type == "text/javascript; charset=utf-8"
 
-        let traversal = http.call(.Get, "/app/%2e%2e/secret.txt")
+        let traversal = http_client.get("/app/%2e%2e/secret.txt")
         assert traversal.status == 400u16
 
         // Multipart upload
         let mp_body = "--up\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nDemo\r\n--up\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data.bin\"\r\nContent-Type: application/octet-stream\r\n\r\nABCD\r\n--up--\r\n"
-        let up = http.call(.Post, "/upload", "Content-Type: multipart/form-data; boundary=up\r\n", mp_body)
+        let up = http_client.post("/upload", mp_body, [("Content-Type", "multipart/form-data; boundary=up")])
         assert up.status == 200u16
-        let up_json = std.text.from_utf8_slice(up.body.as_bytes())?
+        let up_json = up.text()?
         assert up_json.contains("\"filename\":\"data.bin\"")
         assert up_json.contains("\"size\":4")
 
-        // Server-side Session lifecycle
-        let s1 = http.call(.Get, "/session")
+        // Server-side Session lifecycle via `heme.TestClient` cookie jar
+        let client = heme.TestClient.new()
+
+        let s1 = client.get("/session")
         assert s1.status == 200u16
-        let sid1 = extract_cookie(s1, "demo_sid")
-        assert sid1 == "sid-1"
-        assert std.text.from_utf8_slice(s1.body.as_bytes())?.contains("\"visits\":1")
+        assert client.cookie("demo_sid") == .Some("sid-1")
+        assert s1.json<SessionStatusOut>()? == SessionStatusOut { visits: 1u64, nickname: "guest" }
 
-        let login = http.call(
-            .Post,
-            "/session/login",
-            "Cookie: demo_sid=${sid1}\r\nContent-Type: application/json\r\n",
-            r#"{"nickname":"alice"}"#,
-        )
+        let login = client.post_json("/session/login", SessionLoginIn { nickname: "alice" })
         assert login.status == 200u16
-        let sid2 = extract_cookie(login, "demo_sid")
-        assert sid2 == "sid-2"
-        assert std.text.from_utf8_slice(login.body.as_bytes())?.contains("\"nickname\":\"alice\"")
+        assert client.cookie("demo_sid") == .Some("sid-2")
+        assert login.json<SessionStatusOut>()? == SessionStatusOut { visits: 1u64, nickname: "alice" }
 
-        let s2 = http.call(.Get, "/session", "Cookie: demo_sid=${sid2}\r\n")
+        let s2 = client.get("/session")
         assert s2.status == 200u16
-        let s2_body = std.text.from_utf8_slice(s2.body.as_bytes())?
-        assert s2_body.contains("\"visits\":2")
-        assert s2_body.contains("\"nickname\":\"alice\"")
+        assert s2.json<SessionStatusOut>()? == SessionStatusOut { visits: 2u64, nickname: "alice" }
 
-        let out = http.call(.Post, "/session/logout", "Cookie: demo_sid=${sid2}\r\n")
+        let out = client.post("/session/logout")
         assert out.status == 200u16
+        assert client.cookie("demo_sid") is .None
         assert (out.header("Set-Cookie") ?? "").contains("Max-Age=0")
     }
 }
