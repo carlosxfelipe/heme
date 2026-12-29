@@ -50,7 +50,7 @@ priv layer TestEchoLive: TestEchoApi {
     }
 
     fn secret() -> EchoOut fails { http.Answered } {
-        HttpException { status_code: 401u16, detail: "Not authenticated" }
+        HttpException { status: 401u16, detail: "Not authenticated" }
             .with_header("WWW-Authenticate", "Bearer")
             .raise<EchoOut>()?
     }
@@ -447,7 +447,7 @@ priv layer ScopedEchoGuard: ScopedAuthGuard {
         match bearer_token(req) {
             .Some("alice-token") => .Allow(.Some(Principal { id: "alice", roles: ["user"] })),
             .Some("admin-token") => .Allow(.Some(Principal { id: "root", roles: ["admin"] })),
-            .Some(_) => .Reject(HttpException { status_code: 401u16, detail: "Invalid token" }.to_response()),
+            .Some(_) => .Reject(HttpException { status: 401u16, detail: "Invalid token" }.to_response()),
             .None => .Allow(.None),
         }
     }
@@ -567,4 +567,44 @@ test "ApiVersionApp validates allowed versions and emits Deprecation, Sunset, an
         assert ok.header("Sunset") == .Some("Wed, 31 Dec 2026 23:59:59 GMT")
         assert ok.header("Link") == .Some("</v2/items>; rel=\"successor-version\"")
     }
+}
+
+test "CurrentPrincipalMemory isolates principals per job_id across concurrent tasks" {
+    provide { std.tasks.PoolTasks, CurrentPrincipalMemory } {
+        let results = std.tasks.for_n_bounded(16u64, 4u64, { i =>
+            let expect_id = "user-${i}"
+            CurrentPrincipalSlot.set(.Some(Principal { id: expect_id.clone(), roles: ["worker"] }))
+            defer CurrentPrincipalSlot.set(.None)
+            let got = match CurrentPrincipal.get() {
+                .Some(p) => p.id == expect_id,
+                .None => false,
+            }
+            got
+        })
+        for ok in results {
+            assert ok
+        }
+        assert CurrentPrincipal.get() is .None
+    }
+}
+
+test "OpenAPI resolves qualified schema names instead of falling back to string" {
+    let reg = SchemaRegistry.new()
+    reg.add<EchoOut>()
+    let contract = http.ApiContract {
+        name: "QualifiedApi",
+        endpoints: [
+            http.EndpointContract {
+                operation: "get_echo",
+                method: .Get,
+                path: "/qualified",
+                status: 200u16,
+                response_type: "heme.EchoOut",
+            },
+        ],
+    }
+    let spec = generate_openapi(contract, OpenApiConfig {}, reg)
+    let doc = std.json.decode<std.json.Value>(spec)?
+    let resp_schema = doc.get("paths")?.get("/qualified")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("application/json")?.get("schema")?
+    assert resp_schema.get("$$ref")?.as_str() == .Some("#/components/schemas/EchoOut")
 }

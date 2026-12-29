@@ -144,3 +144,25 @@ test "SessionApp auto_create provisions a cookie on first request" {
         assert sid == "auto-1"
     }
 }
+
+test "CurrentSessionMemory isolates session outcomes per job_id across concurrent tasks" {
+    provide { std.tasks.PoolTasks, CurrentSessionMemory } {
+        let results = std.tasks.for_n_bounded(16u64, 4u64, { i =>
+            let want = "u-${i}"
+            CurrentSessionSlot.begin(.Some(Session.new("sid-${i}")))
+            defer CurrentSessionSlot.clear()
+            CurrentSession.set_value("user", want)
+            let val_ok = CurrentSession.get_value("user") == .Some(want.clone())
+            let out = CurrentSessionSlot.take_outcome()
+            let dirty_ok = match out.session {
+                .Some(s) => s.dirty && s.get("user") == .Some(want),
+                .None => false,
+            }
+            val_ok && dirty_ok
+        })
+        for ok in results {
+            assert ok
+        }
+        assert CurrentSession.get() is .None
+    }
+}

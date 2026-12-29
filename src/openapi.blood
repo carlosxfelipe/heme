@@ -130,9 +130,37 @@ priv fn oapi_split_map_args(inner: str) -> Option<(str, str)> {
     .None
 }
 
+priv fn oapi_resolve_schema_name(type_name: str, schemas: Map<str, str>) -> Option<str> {
+    let trimmed = type_name.trim()
+    if schemas.contains(trimmed) {
+        return .Some(trimmed.clone())
+    }
+    let last_dot: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < trimmed.len() {
+        if trimmed.byte(i) == '.' {
+            last_dot = .Some(i)
+        }
+        i += 1u64
+    }
+    if last_dot is .Some(dot) && dot + 1u64 < trimmed.len() {
+        let short_name = trimmed[(dot + 1u64)..]
+        if schemas.contains(short_name) {
+            return .Some(short_name.clone())
+        }
+    }
+    .None
+}
+
 priv fn oapi_schema_for_type(type_name: str, schemas: Map<str, str>) -> std.json.Value {
     let trimmed = type_name.trim()
     if oapi_unwrap_generic(trimmed, "Option") is .Some(inner) {
+        return oapi_schema_for_type(inner, schemas)
+    }
+    if oapi_unwrap_generic(trimmed, "FieldPatch") is .Some(inner) {
+        return oapi_schema_for_type(inner, schemas)
+    }
+    if oapi_unwrap_generic(trimmed, "std.FieldPatch") is .Some(inner) {
         return oapi_schema_for_type(inner, schemas)
     }
     if oapi_unwrap_generic(trimmed, "With") is .Some(inner) {
@@ -184,14 +212,17 @@ priv fn oapi_schema_for_type(type_name: str, schemas: Map<str, str>) -> std.json
             std.json.ObjectBuilder.finish(move obj)
         },
         _ => {
-            if schemas.contains(trimmed) {
-                let obj = std.json.object()
-                obj.push("$$ref", oapi_str("#/components/schemas/${trimmed}"))
-                std.json.ObjectBuilder.finish(move obj)
-            } else {
-                let obj = std.json.object()
-                obj.push("type", oapi_str("string"))
-                std.json.ObjectBuilder.finish(move obj)
+            match oapi_resolve_schema_name(trimmed, schemas) {
+                .Some(resolved) => {
+                    let obj = std.json.object()
+                    obj.push("$$ref", oapi_str("#/components/schemas/${resolved}"))
+                    std.json.ObjectBuilder.finish(move obj)
+                },
+                .None => {
+                    let obj = std.json.object()
+                    obj.push("type", oapi_str("string"))
+                    std.json.ObjectBuilder.finish(move obj)
+                },
             }
         },
     }

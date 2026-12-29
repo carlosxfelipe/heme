@@ -163,8 +163,7 @@ priv fn set_superuser_cmd(mut out: Vec<str>, args: Vec<str>, start: u64)
     let updated = AuthStore.update_user_fields(
         user.id,
         .None,
-        false,
-        .None,
+        std.FieldPatch.Unchanged,
         .None,
         .Some(grant),
         .Some(grant),

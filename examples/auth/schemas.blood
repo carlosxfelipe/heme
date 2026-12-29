@@ -142,23 +142,25 @@ pub fn to_admin_user_out(u: UserRecord) -> AdminUserOut {
 // ── Request DTOs ────────────────────────────────────────────────────────────────────────────
 
 @derive(std.Json, heme.Schema, heme.Validate)
+@heme.Validate(check: check_register_birth_date)
 pub struct RegisterIn {
-    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Schema(example: "alice@example.com", email: true)
     @heme.Validate(non_empty: true, email: true, msg: "Provide a valid email address.")
     pub email: str
-    @heme.Schema(example: "StrongPass123!")
+    @heme.Schema(example: "StrongPass123!", min_len: 6, max_len: 128)
     @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
     pub password: str
-    @heme.Schema(example: "Alice")
+    @heme.Schema(example: "Alice", min_len: 2, max_len: 150)
     @heme.Validate(non_empty: true, min_len: 2, max_len: 150)
     pub name: str
-    @heme.Schema(example: "1996-05-14", format: "date")
+    @heme.Schema(example: "1996-05-14", date: true)
+    @heme.Validate(date: true)
     pub birth_date: Option<str> = .None
 }
 
 @derive(std.Json, heme.Schema, heme.Validate)
 pub struct LoginIn {
-    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Schema(example: "alice@example.com", email: true)
     @heme.Validate(non_empty: true, email: true)
     pub email: str
     @heme.Schema(example: "StrongPass123!")
@@ -168,20 +170,20 @@ pub struct LoginIn {
 
 @derive(std.Json, heme.Schema, heme.Validate)
 pub struct ForgotPasswordIn {
-    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Schema(example: "alice@example.com", email: true)
     @heme.Validate(non_empty: true, email: true)
     pub email: str
 }
 
 @derive(std.Json, heme.Schema, heme.Validate)
 pub struct ResetPasswordIn {
-    @heme.Schema(example: "alice@example.com", format: "email")
+    @heme.Schema(example: "alice@example.com", email: true)
     @heme.Validate(non_empty: true, email: true)
     pub email: str
-    @heme.Schema(example: "123456")
+    @heme.Schema(example: "123456", min_len: 6, max_len: 6)
     @heme.Validate(non_empty: true, len: 6)
     pub otp: str
-    @heme.Schema(example: "NewStrongPass456!")
+    @heme.Schema(example: "NewStrongPass456!", min_len: 6, max_len: 128)
     @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
     pub new_password: str
 }
@@ -199,11 +201,14 @@ pub struct VerifyTokenIn {
 }
 
 @derive(std.Json, heme.Schema, heme.Validate)
+@heme.Validate(check: check_update_me_birth_date)
 pub struct UpdateMeIn {
+    @heme.Schema(min_len: 2, max_len: 150)
     @heme.Validate(min_len: 2, max_len: 150)
     pub name: Option<str> = .None
-    @heme.Schema(example: "1996-05-14", format: "date")
-    pub birth_date: Option<str> = .None
+    @heme.Schema(example: "1996-05-14", date: true)
+    @heme.Validate(date: true)
+    pub birth_date: std.FieldPatch<str> = .Unchanged
 }
 
 @derive(http.Query, heme.Schema)
@@ -217,10 +222,14 @@ pub struct AdminListQuery {
 }
 
 @derive(std.Json, heme.Schema, heme.Validate)
+@heme.Validate(check: check_admin_update_birth_date)
 pub struct AdminUpdateUserIn {
+    @heme.Schema(min_len: 2, max_len: 150)
     @heme.Validate(min_len: 2, max_len: 150)
     pub name: Option<str> = .None
-    pub birth_date: Option<str> = .None
+    @heme.Schema(example: "1996-05-14", date: true)
+    @heme.Validate(date: true)
+    pub birth_date: std.FieldPatch<str> = .Unchanged
     pub is_active: Option<bool> = .None
     pub is_staff: Option<bool> = .None
     pub is_superuser: Option<bool> = .None
@@ -228,6 +237,7 @@ pub struct AdminUpdateUserIn {
 
 @derive(std.Json, heme.Schema, heme.Validate)
 pub struct AdminResetPasswordIn {
+    @heme.Schema(min_len: 6, max_len: 128)
     @heme.Validate(non_empty: true, min_len: 6, max_len: 128)
     pub new_password: str
     pub revoke_sessions: bool = true
@@ -239,38 +249,34 @@ pub fn normalize_email(raw: str) -> str {
     std.text.lower(raw.trim())
 }
 
-pub fn validate_birth_date_opt(raw: Option<str>) -> Option<str> fails { http.Answered } {
-    match raw {
-        .None => .None,
-        .Some(s) => {
-            let trimmed = s.trim()
-            if trimmed.is_empty() {
-                return .None
-            }
-            // Validate YYYY-MM-DD shape and basic calendar bounds.
-            if trimmed.len() != 10u64 || trimmed.byte(4u64) != '-' || trimmed.byte(7u64) != '-' {
-                fail_api<Option<str>>(422u16, "VALIDATION_ERROR", "birth_date must follow YYYY-MM-DD.")?
-            }
-            let year: u64 = try {
-                std.num.parse_u64(trimmed[0u64..4u64])?
-            } catch {
-                _ => fail_api<u64>(422u16, "VALIDATION_ERROR", "Invalid birth_date year.")?,
-            }
-            let month: u64 = try {
-                std.num.parse_u64(trimmed[5u64..7u64])?
-            } catch {
-                _ => fail_api<u64>(422u16, "VALIDATION_ERROR", "Invalid birth_date month.")?,
-            }
-            let day: u64 = try {
-                std.num.parse_u64(trimmed[8u64..10u64])?
-            } catch {
-                _ => fail_api<u64>(422u16, "VALIDATION_ERROR", "Invalid birth_date day.")?,
-            }
-            if year < 1900u64 || year > 2012u64 || month < 1u64 || month > 12u64 || day < 1u64 || day > 31u64 {
-                fail_api<Option<str>>(422u16, "VALIDATION_ERROR", "birth_date out of allowed range (1900-2012).")?
-            }
-            .Some(trimmed)
-        },
+priv fn check_birth_date_range(raw: str, mut v: heme.Validator) {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.len() != 10u64 {
+        return
+    }
+    let year_opt: Option<u64> = try { std.num.parse_u64(trimmed[0u64..4u64])? }
+    if year_opt is .Some(year) {
+        if year < 1900u64 || year > 2012u64 {
+            v.add("birth_date", "birth_date out of allowed range (1900-2012).")
+        }
+    }
+}
+
+priv fn check_register_birth_date(value: RegisterIn, mut v: heme.Validator) {
+    if value.birth_date is .Some(raw) {
+        check_birth_date_range(raw, mut v)
+    }
+}
+
+priv fn check_update_me_birth_date(value: UpdateMeIn, mut v: heme.Validator) {
+    if value.birth_date is .Set { value: raw } {
+        check_birth_date_range(raw, mut v)
+    }
+}
+
+priv fn check_admin_update_birth_date(value: AdminUpdateUserIn, mut v: heme.Validator) {
+    if value.birth_date is .Set { value: raw } {
+        check_birth_date_range(raw, mut v)
     }
 }
 

@@ -108,4 +108,45 @@ test "derive Schema emits JSON Schema constraints, formats, deprecated, nullable
     let opt_prio_json = Schema.schema_json<Option<SamplePriority>>()
     assert opt_prio_json.contains("anyOf")
     assert opt_prio_json.contains(r##""$ref":"#/components/schemas/SamplePriority""##)
+
+    let patch_prio_json = Schema.schema_json<std.FieldPatch<SamplePriority>>()
+    assert patch_prio_json == opt_prio_json
+}
+
+pub type SamplePort = u16 where self >= 1u16
+
+@derive(Schema)
+priv struct AdvancedSchemaDto {
+    pub port: SamplePort
+    @Schema(one_of: "email,sms")
+    pub channel: str
+    @Schema(date: true)
+    pub birth_date: std.FieldPatch<str> = .Unchanged
+    pub alt_priority: std.FieldPatch<SamplePriority> = .Unchanged
+}
+
+test "derive Schema handles std.meta.Refined, one_of enums, and std.FieldPatch nullable fields" {
+    let raw = Schema.schema_json<AdvancedSchemaDto>()
+    let doc = std.json.decode<std.json.Value>(raw)?
+    let props = doc.get("properties")?
+
+    let port = props.get("port")?
+    assert port.get("type")?.as_str() == .Some("integer")
+    assert port.get("minimum")?.as_i64() == .Some(0i64)
+
+    let ch = props.get("channel")?
+    assert ch.get("enum")?.at(0u64)?.as_str() == .Some("email")
+    assert ch.get("enum")?.at(1u64)?.as_str() == .Some("sms")
+
+    let bd = props.get("birth_date")?
+    assert bd.get("format")?.as_str() == .Some("date")
+    assert bd.get("type")?.at(0u64)?.as_str() == .Some("string")
+    assert bd.get("type")?.at(1u64)?.as_str() == .Some("null")
+
+    let ap = props.get("alt_priority")?
+    assert ap.get("anyOf")?.at(0u64)?.get("$$ref")?.as_str() == .Some("#/components/schemas/SamplePriority")
+    assert ap.get("anyOf")?.at(1u64)?.get("type")?.as_str() == .Some("null")
+
+    // FieldPatch<T> defaults/is optional so only `port` and `channel` are required.
+    assert raw.contains(r#""required":["port","channel"]"#)
 }

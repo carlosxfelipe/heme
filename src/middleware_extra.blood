@@ -105,7 +105,7 @@ pub layer ErrorHandlerApp(config: ErrorHandlerConfig): http.App needs { http.App
         let is_json = ct_low.contains("json")
         if resp.status == 500u16 && !config.include_internal_details {
             let redacted = HttpException {
-                status_code: 500u16,
+                status: 500u16,
                 detail: "Internal Server Error",
             }.to_response()
             return copy_headers_matching(resp.headers, move redacted, is_safe_error_header)
@@ -121,7 +121,7 @@ pub layer ErrorHandlerApp(config: ErrorHandlerConfig): http.App needs { http.App
                 _ => status_reason_5xx(resp.status),
             }
             let normalized = HttpException {
-                status_code: resp.status,
+                status: resp.status,
                 detail,
             }.to_response()
             return copy_headers_matching(resp.headers, move normalized, is_safe_error_header)
@@ -147,7 +147,7 @@ pub layer BodyLimitApp(config: BodyLimitConfig): http.App needs { http.App } {
     fn handle(mut req: http.Request) -> http.Response {
         if req.head.content_length > config.max_bytes || req.body_bytes().len() > config.max_bytes {
             return HttpException {
-                status_code: 413u16,
+                status: 413u16,
                 detail: "Request body exceeds ${config.max_bytes} bytes",
             }.to_response()
         }
@@ -498,7 +498,7 @@ priv fn csrf_check_fetch_metadata(req: http.Request, config: CsrfConfig) -> Opti
             return .None
         }
         return .Some(HttpException {
-            status_code: 403u16,
+            status: 403u16,
             detail: "Cross-site request blocked",
         }.to_response())
     }
@@ -508,7 +508,7 @@ priv fn csrf_check_fetch_metadata(req: http.Request, config: CsrfConfig) -> Opti
         let origin_auth = csrf_origin_authority(raw_origin) ?? ""
         if host.is_empty() || origin_auth.is_empty() || origin_auth != host {
             return .Some(HttpException {
-                status_code: 403u16,
+                status: 403u16,
                 detail: "Cross-origin request blocked",
             }.to_response())
         }
@@ -545,18 +545,18 @@ pub layer CsrfApp(config: CsrfConfig): http.App needs { http.App } {
         }
         if config.require_double_submit {
             let .Some(cookie_hdr) = req.header("Cookie") else {
-                return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+                return HttpException { status: 403u16, detail: "Missing CSRF cookie" }.to_response()
             }
             let .Some(cookie_tok) = http.Cookie.get(cookie_hdr, config.cookie_name) else {
-                return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+                return HttpException { status: 403u16, detail: "Missing CSRF cookie" }.to_response()
             }
             let .Some(header_tok) = req.header(config.header_name) else {
-                return HttpException { status_code: 403u16, detail: "Missing CSRF header" }.to_response()
+                return HttpException { status: 403u16, detail: "Missing CSRF header" }.to_response()
             }
             let ct = cookie_tok.trim()
             let ht = header_tok.trim()
             if ct.is_empty() || ht.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(ct), std.bytes.of_str(ht)) {
-                return HttpException { status_code: 403u16, detail: "Invalid CSRF token" }.to_response()
+                return HttpException { status: 403u16, detail: "Invalid CSRF token" }.to_response()
             }
         }
         http.App.handle(mut req)
@@ -613,13 +613,13 @@ pub layer HmacAuthApp(config: HmacAuthConfig): http.App needs { http.App } {
         let body = req.body_bytes()
         if body.len() > config.max_body_bytes {
             return HttpException {
-                status_code: 413u16,
+                status: 413u16,
                 detail: "Signed webhook body exceeds ${config.max_body_bytes} bytes",
             }.to_response()
         }
         let .Some(raw_sig) = req.header(config.header_name) else {
             return HttpException {
-                status_code: 401u16,
+                status: 401u16,
                 detail: "Missing webhook signature header",
             }.to_response()
         }
@@ -628,7 +628,7 @@ pub layer HmacAuthApp(config: HmacAuthConfig): http.App needs { http.App } {
             let p_low = std.text.lower(config.signature_prefix)
             if !std.text.lower(trimmed).starts_with(p_low) {
                 return HttpException {
-                    status_code: 401u16,
+                    status: 401u16,
                     detail: "Invalid webhook signature prefix",
                 }.to_response()
             }
@@ -638,7 +638,7 @@ pub layer HmacAuthApp(config: HmacAuthConfig): http.App needs { http.App } {
         }
         if !verify_hmac_sha256_hex(config.secret, body, sig) {
             return HttpException {
-                status_code: 401u16,
+                status: 401u16,
                 detail: "Invalid webhook signature",
             }.to_response()
         }

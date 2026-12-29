@@ -17,13 +17,13 @@ pub struct HttpHeader {
 /// FastAPI-inspired HTTP error descriptor with status code, `detail` message, and optional headers.
 @derive(Eq, Show)
 pub struct HttpException {
-    pub status_code: u16
+    pub status: u16
     pub detail: str
     pub headers: Vec<HttpHeader> = []
 }
 
 impl http.Status for HttpException {
-    fn status(err: Self) -> u16 { err.status_code }
+    fn status(err: Self) -> u16 { err.status }
 }
 
 /// Appends a response header to `err`, returning the updated [[HttpException]].
@@ -34,7 +34,7 @@ pub fn HttpException.with_header(move err: HttpException, name: str, value: str)
 
 /// Converts `err` into an `http.Response` with JSON body `{"detail": "..."}` and any attached headers.
 pub fn HttpException.to_response(err: HttpException) -> http.Response {
-    let resp = http.Response.json(err.status_code, HttpErrorDetail { detail: err.detail.clone() })
+    let resp = http.Response.json(err.status, HttpErrorDetail { detail: err.detail.clone() })
     for h in err.headers {
         resp = resp.with_added_header(h.name, h.value)
     }
@@ -46,9 +46,9 @@ pub fn HttpException.raise<T>(err: HttpException) -> T fails { http.Answered } {
     fail http.Answered { answer: err.to_response() }
 }
 
-/// Short-circuits a route handler with `{"detail": detail}` and `status_code` (FastAPI `HTTPException` style).
-pub fn raise_http<T>(status_code: u16, detail: str) -> T fails { http.Answered } {
+/// Short-circuits a route handler with `{"detail": detail}` and `status`.
+pub fn raise_http<T>(status: u16, detail: str) -> T fails { http.Answered } {
     fail http.Answered {
-        answer: HttpException { status_code, detail: detail.clone() }.to_response(),
+        answer: HttpException { status, detail: detail.clone() }.to_response(),
     }
 }

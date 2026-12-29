@@ -47,13 +47,16 @@ test "Multipart.parse extracts fields, binary-safe files, and multiple files" {
     if first_file is .Some(f) {
         assert f.filename == .Some("bin.dat")
         assert f.content_type == "application/octet-stream"
+        assert f.as_bytes() == bin_bytes.view_of()
         assert f.raw_bytes() == bin_bytes
+        assert (try f.text_strict()) is .Err(std.Malformed { .. })
     }
 
     let all_files = parsed.files("attachment")
     assert all_files.len() == 2u64
     assert all_files[1u64].filename == .Some("note.txt")
     assert all_files[1u64].text() == "hello"
+    assert all_files[1u64].text_strict()? == "hello"
 }
 
 test "Multipart returns 422 ValidationError on malformed input and integrates via http.call" {

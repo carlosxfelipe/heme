@@ -73,8 +73,7 @@ pub service AuthStore {
     fn update_user_fields(
         user_id: str,
         name: Option<str>,
-        birth_date_set: bool,
-        birth_date: Option<str>,
+        birth_date: std.FieldPatch<str>,
         is_active: Option<bool>,
         is_staff: Option<bool>,
         is_superuser: Option<bool>,
@@ -327,8 +326,7 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
     fn update_user_fields(
         user_id: str,
         name: Option<str>,
-        birth_date_set: bool,
-        birth_date: Option<str>,
+        birth_date: std.FieldPatch<str>,
         is_active: Option<bool>,
         is_staff: Option<bool>,
         is_superuser: Option<bool>,
@@ -336,7 +334,11 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
     ) -> UserRecord fails { StoreError } {
         let cur = fetch_user_by_id(box, user_id, now_unix_s())?
         let next_name = name ?? cur.name
-        let next_birth = if birth_date_set { birth_date } else { cur.birth_date }
+        let next_birth: Option<str> = match birth_date {
+            .Unchanged => cur.birth_date,
+            .Clear => .None,
+            .Set { value } => .Some(value.clone()),
+        }
         let next_active = is_active ?? cur.is_active
         let next_staff = is_staff ?? cur.is_staff
         let next_super = is_superuser ?? cur.is_superuser

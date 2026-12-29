@@ -196,7 +196,7 @@ pub struct SessionOutcome {
 }
 
 /// Request-scoped session context managed by [[SessionApp]].
-pub service CurrentSession {
+pub shareable service CurrentSession {
     fn get() -> Option<Session>
     fn get_value(key: str) -> Option<str>
     fn set_value(key: str, value: str)
@@ -206,57 +206,71 @@ pub service CurrentSession {
 }
 
 /// Lifecycle slot for [[CurrentSession]] managed by [[SessionApp]].
-pub service CurrentSessionSlot {
+pub shareable service CurrentSessionSlot {
     fn begin(initial: Option<Session>)
     fn take_outcome() -> SessionOutcome
     fn clear()
 }
 
-priv fn new_session_outcome_box() -> std.sync.Shared<std.sync.Mutex<SessionOutcome>> {
-    std.sync.Shared.new_mutex<SessionOutcome>(SessionOutcome {})
+priv fn new_session_outcome_box() -> std.sync.Shared<std.sync.Mutex<Map<u64, SessionOutcome>>> {
+    std.sync.Shared.new_mutex<Map<u64, SessionOutcome>>(Map.new())
 }
 
-priv fn release_session_outcome_box(move b: std.sync.Shared<std.sync.Mutex<SessionOutcome>>) {
+priv fn release_session_outcome_box(move b: std.sync.Shared<std.sync.Mutex<Map<u64, SessionOutcome>>>) {
     std.sync.Shared.release_mutex(move b)
 }
 
-/// In-memory [[CurrentSession]] and [[CurrentSessionSlot]] layer for synchronous `http.App` handlers.
+/// Task-isolated in-memory [[CurrentSession]] and [[CurrentSessionSlot]] layer (`caps: []`),
+/// keyed per running job/thread via `std.tasks.job_id()`.
 pub layer CurrentSessionMemory: CurrentSession, CurrentSessionSlot {
-    let slot: std.sync.Shared<std.sync.Mutex<SessionOutcome>> = new_session_outcome_box()
-    defer release_session_outcome_box(move slot)
+    let slots: std.sync.Shared<std.sync.Mutex<Map<u64, SessionOutcome>>> = new_session_outcome_box()
+    defer release_session_outcome_box(move slots)
 
     fn begin(initial: Option<Session>) {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            cur = SessionOutcome { session: initial.clone(), rotate: false, destroy: false }
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            match initial {
+                .Some(s) => map.insert(jid, SessionOutcome { session: .Some(s.clone()), rotate: false, destroy: false }),
+                .None => {
+                    let _ = map.remove(jid)
+                },
+            }
         })
     }
 
     fn take_outcome() -> SessionOutcome {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            let out = cur.clone()
-            cur = SessionOutcome {}
-            out
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            map.remove(jid) ?? SessionOutcome {}
         })
     }
 
     fn clear() {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            cur = SessionOutcome {}
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            let _ = map.remove(jid)
         })
     }
 
     fn get() -> Option<Session> {
-        std.sync.Shared.with_mutex(slot, { cur =>
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { map =>
+            let .Some(cur) = map.get_view(jid) else { return .None }
             if cur.destroy {
                 .None
             } else {
-                cur.session.clone()
+                match cur.session {
+                    .Some(s) => .Some(s.clone()),
+                    .None => .None,
+                }
             }
         })
     }
 
     fn get_value(key: str) -> Option<str> {
-        std.sync.Shared.with_mutex(slot, { cur =>
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { map =>
+            let .Some(cur) = map.get_view(jid) else { return .None }
             if cur.destroy {
                 return .None
             }
@@ -268,55 +282,56 @@ pub layer CurrentSessionMemory: CurrentSession, CurrentSessionSlot {
     }
 
     fn set_value(key: str, value: str) {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            cur.destroy = false
-            match cur.session {
-                .Some(s) => {
-                    let next_s = s.clone()
-                    next_s.set(key, value)
-                    cur.session = .Some(next_s)
-                },
-                .None => {
-                    let fresh = Session.new("")
-                    fresh.set(key, value)
-                    cur.session = .Some(fresh)
-                },
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            let cur = map.remove(jid) ?? SessionOutcome {}
+            let next_s = match move cur.session {
+                .Some(s) => s,
+                .None => Session.new(""),
             }
+            next_s.set(key, value)
+            map.insert(jid, SessionOutcome { session: .Some(next_s), rotate: cur.rotate, destroy: false })
         })
     }
 
     fn remove_value(key: str) -> Option<str> {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            let cur = map.remove(jid) ?? SessionOutcome {}
             if cur.destroy {
+                map.insert(jid, cur)
                 return .None
             }
-            match cur.session {
+            match move cur.session {
                 .Some(s) => {
-                    let next_s = s.clone()
-                    let removed = next_s.remove(key)
-                    cur.session = .Some(next_s)
+                    let removed = s.remove(key)
+                    map.insert(jid, SessionOutcome { session: .Some(s), rotate: cur.rotate, destroy: false })
                     removed
                 },
-                .None => .None,
+                .None => {
+                    map.insert(jid, SessionOutcome { session: .None, rotate: cur.rotate, destroy: false })
+                    .None
+                },
             }
         })
     }
 
     fn rotate() {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            cur.destroy = false
-            cur.rotate = true
-            if cur.session.is_none() {
-                cur.session = .Some(Session.new(""))
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            let cur = map.remove(jid) ?? SessionOutcome {}
+            let next_s: Option<Session> = match move cur.session {
+                .Some(s) => .Some(s),
+                .None => .Some(Session.new("")),
             }
+            map.insert(jid, SessionOutcome { session: next_s, rotate: true, destroy: false })
         })
     }
 
     fn destroy() {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            cur.destroy = true
-            cur.rotate = false
-            cur.session = .None
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            map.insert(jid, SessionOutcome { session: .None, rotate: false, destroy: true })
         })
     }
 }

@@ -75,29 +75,38 @@ priv fn authenticate_bearer(token: str) -> UserRecord
 
 /// Request-scoped user cache populated by [[JwtAuthGuard]] alongside `heme.CurrentPrincipal`
 /// so authenticated endpoints avoid re-parsing JWTs or re-querying SQLite.
-pub service CurrentAuthUser {
+pub shareable service CurrentAuthUser {
     fn set(user: Option<UserRecord>)
     fn get() -> Option<UserRecord>
 }
 
-priv fn new_auth_user_box() -> std.sync.Shared<std.sync.Mutex<Option<UserRecord>>> {
-    std.sync.Shared.new_mutex<Option<UserRecord>>(.None)
+priv fn new_auth_user_box() -> std.sync.Shared<std.sync.Mutex<Map<u64, UserRecord>>> {
+    std.sync.Shared.new_mutex<Map<u64, UserRecord>>(Map.new())
 }
 
-priv fn release_auth_user_box(move b: std.sync.Shared<std.sync.Mutex<Option<UserRecord>>>) {
+priv fn release_auth_user_box(move b: std.sync.Shared<std.sync.Mutex<Map<u64, UserRecord>>>) {
     std.sync.Shared.release_mutex(move b)
 }
 
 pub layer CurrentAuthUserMemory: CurrentAuthUser {
-    let slot: std.sync.Shared<std.sync.Mutex<Option<UserRecord>>> = new_auth_user_box()
-    defer release_auth_user_box(move slot)
+    let slots: std.sync.Shared<std.sync.Mutex<Map<u64, UserRecord>>> = new_auth_user_box()
+    defer release_auth_user_box(move slots)
 
     fn set(user: Option<UserRecord>) {
-        std.sync.Shared.with_mutex(slot, { mut cur => cur = user.clone() })
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            match user {
+                .Some(u) => map.insert(jid, u.clone()),
+                .None => {
+                    let _ = map.remove(jid)
+                },
+            }
+        })
     }
 
     fn get() -> Option<UserRecord> {
-        std.sync.Shared.with_mutex(slot, { cur => cur.clone() })
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { map => map.lookup(jid) })
     }
 }
 
@@ -246,13 +255,14 @@ priv fn extract_bearer_or_401(header: str) -> str fails { http.Answered } {
     tok
 }
 
-priv fn raw_json_has_field(raw: [u8], key: str) -> (bool, bool) fails { http.Answered } {
-    let doc = try { std.json.Doc.parse_bytes(raw)? } catch {
-        std.json.Bad { .. } => fail_api<std.json.Doc>(422u16, "VALIDATION_ERROR", "Malformed JSON body.")?,
-    }
-    match doc.root().get(key) {
-        .Some(node) => (true, node.is_null()),
-        .None => (false, false),
+priv fn normalize_birth_patch(patch: std.FieldPatch<str>) -> std.FieldPatch<str> {
+    match patch {
+        .Unchanged => .Unchanged,
+        .Clear => .Clear,
+        .Set { value } => {
+            let trimmed = value.trim()
+            if trimmed.is_empty() { .Clear } else { .Set { value: trimmed } }
+        },
     }
 }
 
@@ -322,9 +332,8 @@ pub service AuthApi {
     /// Partially update authenticated user profile
     @http.patch(path: "/api/v1/auth/me")
     @http.headers(authorization: "Authorization")
-    @http.raw_body(raw)
     @http.body(input)
-    fn update_me(authorization: str, raw: [u8], input: UpdateMeIn) -> UserOut fails { http.Answered }
+    fn update_me(authorization: str, input: UpdateMeIn) -> UserOut fails { http.Answered }
 
     /// List users (admin)
     @http.get(path: "/api/v1/admin/users")
@@ -342,12 +351,10 @@ pub service AuthApi {
     /// Update user profile and permissions (admin)
     @http.patch(path: "/api/v1/admin/users/{user_id}")
     @http.headers(authorization: "Authorization")
-    @http.raw_body(raw)
     @http.body(input)
     fn admin_update_user(
         authorization: str,
         user_id: str,
-        raw: [u8],
         input: AdminUpdateUserIn,
     ) -> AdminUserOut fails { http.Answered }
 
@@ -404,7 +411,10 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         check_password_strength(input.password)?
         let email = normalize_email(input.email)
         let clean_name = input.name.trim()
-        let birth = validate_birth_date_opt(input.birth_date)?
+        let birth: Option<str> = match input.birth_date {
+            .Some(raw) if !raw.trim().is_empty() => .Some(raw.trim()),
+            _ => .None,
+        }
         let pw_hash = try { hash_password(input.password, AuthRuntime.pw_cfg())? } catch {
             _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
         }
@@ -529,21 +539,16 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         to_user_out(user)
     }
 
-    fn update_me(authorization: str, raw: [u8], input: UpdateMeIn) -> UserOut fails { http.Answered } {
+    fn update_me(authorization: str, input: UpdateMeIn) -> UserOut fails { http.Answered } {
         heme.validate_or_422(input)?
         let user = resolve_authenticated_user(authorization)?
-        let (bd_present, bd_is_null) = raw_json_has_field(raw, "birth_date")?
-        let next_birth: Option<str> = if bd_present && !bd_is_null {
-            validate_birth_date_opt(input.birth_date)?
-        } else {
-            .None
-        }
+        let next_birth = normalize_birth_patch(input.birth_date)
         let next_name: Option<str> = match input.name {
             .Some(n) => .Some(n.trim()),
             .None => .None,
         }
         let updated = try { AuthStore.update_user_fields(
-            user.id, next_name, bd_present, next_birth, .None, .None, .None, now_unix_s(),
+            user.id, next_name, next_birth, .None, .None, .None, now_unix_s(),
         )? } catch {
             _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to update profile.")?,
         }
@@ -627,7 +632,6 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     fn admin_update_user(
         authorization: str,
         user_id: str,
-        raw: [u8],
         input: AdminUpdateUserIn,
     ) -> AdminUserOut fails { http.Answered } {
         heme.validate_or_422(input)?
@@ -639,12 +643,7 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
                 fail_api<()>(400u16, "SELF_MODIFICATION_NOT_ALLOWED", "Cannot remove your own admin access.")?
             }
         }
-        let (bd_present, bd_is_null) = raw_json_has_field(raw, "birth_date")?
-        let next_birth: Option<str> = if bd_present && !bd_is_null {
-            validate_birth_date_opt(input.birth_date)?
-        } else {
-            .None
-        }
+        let next_birth = normalize_birth_patch(input.birth_date)
         let next_name: Option<str> = match input.name {
             .Some(n) => .Some(n.trim()),
             .None => .None,
@@ -653,7 +652,6 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         let updated = try { AuthStore.update_user_fields(
             user_id,
             next_name,
-            bd_present,
             next_birth,
             input.is_active,
             input.is_staff,

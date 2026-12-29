@@ -11,9 +11,9 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 
 | Path | What |
 | --- | --- |
-| `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`, JSON Schema constraints, `Map<str, V>`) |
-| `src/validate.blood` | Compile-time `@derive(heme.Validate)` DTO validator (`422` JSON errors, `one_of`, struct `check` / `Validator`) |
-| `src/errors.blood` | FastAPI-style `HttpException`, `HttpErrorDetail`, and `raise_http` (`fails { http.Answered }`) |
+| `src/schema.blood` | Compile-time `@derive(heme.Schema)` deriver (`std.meta`, JSON Schema constraints, `one_of`, `std.FieldPatch<T>`, `Refined`, `Map<str, V>`) |
+| `src/validate.blood` | Compile-time `@derive(heme.Validate)` DTO validator (`422` JSON errors, `one_of`, `std.FieldPatch<T>`, `Refined` `where` types, struct `check` / `Validator`) |
+| `src/errors.blood` | FastAPI-style `HttpException` (`status`), `HttpErrorDetail`, and `raise_http` (`fails { http.Answered }`) |
 | `src/openapi.blood` | OpenAPI 3.1.0 generator (`ApiContract`, `auto_bearer_auth`, `Form`, auto `422` `ValidationError`, `SchemaRegistry`, `OperationDoc` deprecation/sunset) |
 | `src/contract.blood` | OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`, `ContractCheck`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, UX & privacy options, SRI, CSP (`scalar_csp_for`, `connect_src`), and security headers |

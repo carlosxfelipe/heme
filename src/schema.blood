@@ -14,6 +14,7 @@ pub struct Schema.Attrs {
     pub min: i64 = 0i64
     pub max: i64 = 0i64
     pub pattern: str = ""
+    pub one_of: str = ""
     pub email: bool = false
     pub url: bool = false
     pub uuid: bool = false
@@ -158,6 +159,14 @@ impl<T: Schema> Schema for Option<T> {
     }
 }
 
+impl<T: Schema> Schema for std.FieldPatch<T> {
+    fn schema_name() -> str { Schema.schema_name<T>() }
+    fn schema_json() -> str { Schema.schema_json<Option<T>>() }
+    fn register_schemas(mut reg: Map<str, str>) {
+        Schema.register_schemas<T>(mut reg)
+    }
+}
+
 impl<V: Schema> Schema for Map<str, V> {
     fn schema_name() -> str { "" }
     fn schema_json() -> str {
@@ -188,11 +197,13 @@ priv fn ds_json_num(text: str) -> std.json.Value {
     std.json.Value.Number { value: std.json.Number { text: text.clone() } }
 }
 
-priv fn ds_unwrap_option(s: std.meta.Schema, ty: std.meta.Ty) -> (bool, std.meta.Ty) {
+priv fn ds_unwrap_optional(s: std.meta.Schema, ty: std.meta.Ty) -> (bool, std.meta.Ty) {
     match std.meta.ty_node(s, ty) {
         std.meta.TyNode.Named { def, args } => {
             let info = std.meta.def_info(s, def)
-            if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
+            let is_opt = info.path == "std.Option" || info.name == "Option"
+            let is_patch = info.path == "std.FieldPatch" || info.name == "FieldPatch"
+            if (is_opt || is_patch) && args.len() == 1u64 {
                 (true, args[0u64])
             } else {
                 (false, ty)
@@ -258,7 +269,8 @@ priv fn ds_ty_schema(
                 o.push("items", ds_ty_schema(s, args[0u64], depth + 1u64, mut deps)?)
                 return std.json.ObjectBuilder.finish(move o)
             }
-            if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
+            if (info.path == "std.Option" || info.name == "Option"
+                || info.path == "std.FieldPatch" || info.name == "FieldPatch") && args.len() == 1u64 {
                 let inner_val = ds_ty_schema(s, args[0u64], depth + 1u64, mut deps)?
                 return ds_make_nullable(move inner_val)
             }
@@ -413,7 +425,11 @@ priv fn ds_build_struct_json(
         if f.may_borrow {
             fail ds_refuse(f.name, "`Schema` cannot be derived on structs with borrowed view fields")
         }
-        let (is_opt, inner_ty) = ds_unwrap_option(s, f.ty)
+        let (is_opt, raw_inner_ty) = ds_unwrap_optional(s, f.ty)
+        let inner_ty = match f.refined {
+            .Some(ref_info) if !is_opt => ref_info.base,
+            _ => raw_inner_ty,
+        }
         let prop = ds_ty_schema(s, inner_ty, 0u64, mut deps)?
         if is_opt {
             prop = ds_make_nullable(move prop)
@@ -449,6 +465,20 @@ priv fn ds_build_struct_json(
         let pat_attr = std.meta.attr_str(f.attrs, "pattern", "")?
         if !pat_attr.is_empty() {
             prop = ds_add_json_prop(move prop, "pattern", ds_json_str(pat_attr))
+        }
+
+        let one_of_attr = std.meta.attr_str(f.attrs, "one_of", "")?
+        if !one_of_attr.is_empty() {
+            let enum_vals: Vec<std.json.Value> = []
+            for part in one_of_attr.split(",") {
+                let candidate = part.trim()
+                if !candidate.is_empty() {
+                    enum_vals.push(ds_json_str(candidate))
+                }
+            }
+            if !enum_vals.is_empty() {
+                prop = ds_add_json_prop(move prop, "enum", std.json.Value.List { items: enum_vals.items })
+            }
         }
 
         let min_len = std.meta.attr_int(f.attrs, "min_len", -1i64)?

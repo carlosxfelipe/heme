@@ -99,11 +99,16 @@ pub fn ValidationError.to_response(err: ValidationError) -> http.Response {
         heme.internal.IntSpec,
         heme.internal.val_str,
         heme.internal.val_opt_str,
+        heme.internal.val_patch_str,
         heme.internal.val_i64,
         heme.internal.val_u64,
         heme.internal.val_opt_i64,
         heme.internal.val_opt_u64,
+        heme.internal.val_patch_i64,
+        heme.internal.val_patch_u64,
         heme.internal.val_opt_bool,
+        heme.internal.val_patch_bool,
+        heme.internal.val_refined,
         heme.internal.val_vec_len,
         heme.internal.begin_validator,
         heme.internal.finish_validator,
@@ -409,6 +414,31 @@ pub fn heme.internal.val_opt_str(
     }
 }
 
+pub fn heme.internal.val_patch_str(
+    prefix: str,
+    field: str,
+    val: std.FieldPatch<str>,
+    spec: heme.internal.StrSpec,
+    mut errs: Vec<FieldError>,
+) {
+    match val {
+        .Unchanged | .Clear => {
+            if spec.required {
+                let full = heme.internal.val_child_prefix(prefix, field)
+                push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "required", "${field} is required"))
+            }
+        },
+        .Set { value } => {
+            let eff_spec = heme.internal.StrSpec {
+                non_empty: spec.non_empty || spec.required,
+                required: false,
+                ..spec.clone()
+            }
+            check_str_rules(prefix, field, value, eff_spec, mut errs)
+        },
+    }
+}
+
 pub fn heme.internal.val_i64(
     prefix: str,
     field: str,
@@ -495,6 +525,79 @@ pub fn heme.internal.val_opt_bool(
     }
 }
 
+pub fn heme.internal.val_patch_i64(
+    prefix: str,
+    field: str,
+    val: std.FieldPatch<i64>,
+    spec: heme.internal.IntSpec,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    match val {
+        .Unchanged | .Clear => {
+            if spec.required {
+                let full = heme.internal.val_child_prefix(prefix, field)
+                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+            }
+        },
+        .Set { value } => heme.internal.val_i64(prefix, field, value, spec, msg, mut errs),
+    }
+}
+
+pub fn heme.internal.val_patch_u64(
+    prefix: str,
+    field: str,
+    val: std.FieldPatch<u64>,
+    spec: heme.internal.IntSpec,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    match val {
+        .Unchanged | .Clear => {
+            if spec.required {
+                let full = heme.internal.val_child_prefix(prefix, field)
+                push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+            }
+        },
+        .Set { value } => heme.internal.val_u64(prefix, field, value, spec, msg, mut errs),
+    }
+}
+
+pub fn heme.internal.val_patch_bool(
+    prefix: str,
+    field: str,
+    val: std.FieldPatch<bool>,
+    required: bool,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    if required && !(val is .Set { .. }) {
+        let full = heme.internal.val_child_prefix(prefix, field)
+        push_field_error(mut errs, full, resolve_rule_msg(msg, "required", "${field} is required"))
+    }
+}
+
+pub fn heme.internal.val_refined(
+    prefix: str,
+    field: str,
+    ok: bool,
+    ref_name: str,
+    rule: str,
+    msg: str,
+    mut errs: Vec<FieldError>,
+) {
+    if ok {
+        return
+    }
+    let full = heme.internal.val_child_prefix(prefix, field)
+    let fallback = if !rule.is_empty() {
+        "${field} must satisfy ${ref_name} (${rule})"
+    } else {
+        "${field} failed ${ref_name} constraint"
+    }
+    push_field_error(mut errs, full, resolve_rule_msg(msg, "refined", fallback))
+}
+
 pub fn heme.internal.val_vec_len(
     prefix: str,
     field: str,
@@ -528,17 +631,26 @@ priv fn dv_refuse(field: str, move reason: str) -> std.meta.Refused {
     std.meta.Refused { field: field.clone(), reason }
 }
 
-priv fn dv_unwrap_option(s: std.meta.Schema, ty: std.meta.Ty) -> (bool, std.meta.Ty) {
+@derive(Copy, Eq)
+priv enum OptionalWrap {
+    None,
+    Opt,
+    Patch,
+}
+
+priv fn dv_unwrap_optional(s: std.meta.Schema, ty: std.meta.Ty) -> (OptionalWrap, std.meta.Ty) {
     match std.meta.ty_node(s, ty) {
         std.meta.TyNode.Named { def, args } => {
             let info = std.meta.def_info(s, def)
             if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
-                (true, args[0u64])
+                (.Opt, args[0u64])
+            } else if (info.path == "std.FieldPatch" || info.name == "FieldPatch") && args.len() == 1u64 {
+                (.Patch, args[0u64])
             } else {
-                (false, ty)
+                (.None, ty)
             }
         },
-        _ => (false, ty),
+        _ => (.None, ty),
     }
 }
 
@@ -579,11 +691,16 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     let fn_finish_val = std.meta.declared_use(s, "heme.internal.finish_validator")?
     let fn_val_str = std.meta.declared_use(s, "heme.internal.val_str")?
     let fn_val_opt_str = std.meta.declared_use(s, "heme.internal.val_opt_str")?
+    let fn_val_patch_str = std.meta.declared_use(s, "heme.internal.val_patch_str")?
     let fn_val_i64 = std.meta.declared_use(s, "heme.internal.val_i64")?
     let fn_val_u64 = std.meta.declared_use(s, "heme.internal.val_u64")?
     let fn_val_opt_i64 = std.meta.declared_use(s, "heme.internal.val_opt_i64")?
     let fn_val_opt_u64 = std.meta.declared_use(s, "heme.internal.val_opt_u64")?
+    let fn_val_patch_i64 = std.meta.declared_use(s, "heme.internal.val_patch_i64")?
+    let fn_val_patch_u64 = std.meta.declared_use(s, "heme.internal.val_patch_u64")?
     let fn_val_opt_bool = std.meta.declared_use(s, "heme.internal.val_opt_bool")?
+    let fn_val_patch_bool = std.meta.declared_use(s, "heme.internal.val_patch_bool")?
+    let fn_val_refined = std.meta.declared_use(s, "heme.internal.val_refined")?
     let fn_val_vec_len = std.meta.declared_use(s, "heme.internal.val_vec_len")?
     let fn_child_prefix = std.meta.declared_use(s, "heme.internal.val_child_prefix")?
     let fn_vec_len = std.meta.declared_use(s, "heme.internal.vec_len")?
@@ -638,15 +755,22 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
             fail dv_refuse(f.name, "`len` must be non-negative")
         }
 
-        let any_rule = has_req || has_non_empty || has_min_len || has_max_len || has_exact_len
+        let any_attr_rule = has_req || has_non_empty || has_min_len || has_max_len || has_exact_len
             || has_min || has_max || has_email || has_url || has_uuid || has_date || has_one_of || has_nested
-        if !any_rule {
+        let has_refined = f.refined.is_some()
+        if !any_attr_rule && !has_refined {
             continue
         }
 
-        let (is_opt, inner_ty) = dv_unwrap_option(s, f.ty)
+        let (wrap, raw_inner_ty) = dv_unwrap_optional(s, f.ty)
+        let is_opt = wrap is .Opt
+        let is_patch = wrap is .Patch
+        let inner_ty = match f.refined {
+            .Some(ref_info) if wrap is .None => ref_info.base,
+            _ => raw_inner_ty,
+        }
         if has_one_of && !dv_is_str(s, inner_ty) {
-            fail dv_refuse(f.name, "`one_of` is only supported on `str` or `Option<str>` fields")
+            fail dv_refuse(f.name, "`one_of` is only supported on `str`, `Option<str>`, or `std.FieldPatch<str>` fields")
         }
         let self_p = std.meta.param(mut b, 0u32)
         let pfx_p = std.meta.param(mut b, 1u32)
@@ -655,9 +779,29 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         let fname_e = std.meta.str_lit(mut b, f.name)
         let msg_e = std.meta.str_lit(mut b, custom_msg)
 
+        if f.refined is .Some(ref_info) && (wrap is .None) {
+            let holds_ok = std.meta.fn_call(mut b, ref_info.holds, [std.meta.read_arg(fld_e)])
+            stmts.push(std.meta.fn_call(
+                mut b,
+                fn_val_refined,
+                [
+                    std.meta.read_arg(pfx_p),
+                    std.meta.read_arg(fname_e),
+                    std.meta.read_arg(holds_ok),
+                    std.meta.read_arg(std.meta.str_lit(mut b, ref_info.name)),
+                    std.meta.read_arg(std.meta.str_lit(mut b, ref_info.rule)),
+                    std.meta.read_arg(msg_e),
+                    std.meta.inout_arg(errs_p),
+                ],
+            ))
+            if !any_attr_rule {
+                continue
+            }
+        }
+
         if has_nested {
-            if is_opt || dv_is_vec(s, inner_ty) {
-                fail dv_refuse(f.name, "`nested: true` currently supports direct struct fields (not `Option` or `Vec`)")
+            if !(wrap is .None) || dv_is_vec(s, inner_ty) {
+                fail dv_refuse(f.name, "`nested: true` currently supports direct struct fields (not `Option`, `FieldPatch`, or `Vec`)")
             }
             let child_pfx = std.meta.fn_call(
                 mut b,
@@ -675,7 +819,11 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         }
 
         if dv_is_str(s, inner_ty) {
-            let callee = if is_opt { fn_val_opt_str } else { fn_val_str }
+            let callee = match wrap {
+                .None => fn_val_str,
+                .Opt => fn_val_opt_str,
+                .Patch => fn_val_patch_str,
+            }
             let str_spec_e = std.meta.quote_record(
                 mut b,
                 ty_str_spec,
@@ -707,7 +855,7 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
             continue
         }
 
-        if !is_opt && dv_is_vec(s, inner_ty) {
+        if (wrap is .None) && dv_is_vec(s, inner_ty) {
             let len_call = std.meta.fn_call(mut b, fn_vec_len, [std.meta.read_arg(fld_e)])
             stmts.push(std.meta.fn_call(
                 mut b,
@@ -729,12 +877,13 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
 
         match std.meta.ty_node(s, inner_ty) {
             std.meta.TyNode.Bool => {
-                if !is_opt {
-                    fail dv_refuse(f.name, "validation rules on `bool` are only supported on `Option<bool>` (with `required: true`)")
+                if wrap is .None {
+                    fail dv_refuse(f.name, "validation rules on `bool` are only supported on `Option<bool>` or `std.FieldPatch<bool>` (with `required: true`)")
                 }
+                let bool_callee = if is_patch { fn_val_patch_bool } else { fn_val_opt_bool }
                 stmts.push(std.meta.fn_call(
                     mut b,
-                    fn_val_opt_bool,
+                    bool_callee,
                     [
                         std.meta.read_arg(pfx_p),
                         std.meta.read_arg(fname_e),
@@ -760,10 +909,10 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                 match kind {
                     .U64 | .I64 => {
                         let is_signed = kind is .I64
-                        let callee = if is_opt {
-                            if is_signed { fn_val_opt_i64 } else { fn_val_opt_u64 }
-                        } else {
-                            if is_signed { fn_val_i64 } else { fn_val_u64 }
+                        let callee = match wrap {
+                            .None => if is_signed { fn_val_i64 } else { fn_val_u64 },
+                            .Opt => if is_signed { fn_val_opt_i64 } else { fn_val_opt_u64 },
+                            .Patch => if is_signed { fn_val_patch_i64 } else { fn_val_patch_u64 },
                         }
                         stmts.push(std.meta.fn_call(
                             mut b,
@@ -779,8 +928,8 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                         ))
                     },
                     .U8 | .U16 | .U32 => {
-                        if is_opt {
-                            fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>` and `Option<i64>`")
+                        if !(wrap is .None) {
+                            fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>`, `Option<i64>`, `std.FieldPatch<u64>`, and `std.FieldPatch<i64>`")
                         }
                         let cast_fn = match kind {
                             .U8 => fn_u8_to_u64,
@@ -802,8 +951,8 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                         ))
                     },
                     .I8 | .I16 | .I32 => {
-                        if is_opt {
-                            fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>` and `Option<i64>`")
+                        if !(wrap is .None) {
+                            fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>`, `Option<i64>`, `std.FieldPatch<u64>`, and `std.FieldPatch<i64>`")
                         }
                         let cast_fn = match kind {
                             .I8 => fn_i8_to_i64,
@@ -828,8 +977,8 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                 }
             },
             _ => {
-                if is_opt && has_req {
-                    fail dv_refuse(f.name, "`required: true` is supported on `Option<str>`, `Option<u64>`, `Option<i64>`, and `Option<bool>`")
+                if (is_opt || is_patch) && has_req {
+                    fail dv_refuse(f.name, "`required: true` is supported on `Option`/`FieldPatch` of `str`, `u64`, `i64`, and `bool`")
                 }
                 fail dv_refuse(f.name, "unsupported field type for `@heme.Validate` rules")
             },

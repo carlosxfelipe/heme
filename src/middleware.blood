@@ -135,58 +135,68 @@ pub service ScopedAuthGuard {
 }
 
 /// Request-scoped authenticated caller context populated by [[ScopedAuthGuardApp]].
-pub service CurrentPrincipal {
+pub shareable service CurrentPrincipal {
     fn get() -> Option<Principal>
     fn require() -> Principal fails { http.Answered }
     fn require_role(role: str) -> Principal fails { http.Answered }
 }
 
 /// Write-side slot for [[CurrentPrincipal]] managed by [[ScopedAuthGuardApp]].
-pub service CurrentPrincipalSlot {
+pub shareable service CurrentPrincipalSlot {
     fn set(p: Option<Principal>)
 }
 
-priv fn new_principal_box() -> std.sync.Shared<std.sync.Mutex<Option<Principal>>> {
-    std.sync.Shared.new_mutex<Option<Principal>>(.None)
+priv fn new_principal_box() -> std.sync.Shared<std.sync.Mutex<Map<u64, Principal>>> {
+    std.sync.Shared.new_mutex<Map<u64, Principal>>(Map.new())
 }
 
-priv fn release_principal_box(move b: std.sync.Shared<std.sync.Mutex<Option<Principal>>>) {
+priv fn release_principal_box(move b: std.sync.Shared<std.sync.Mutex<Map<u64, Principal>>>) {
     std.sync.Shared.release_mutex(move b)
 }
 
-/// In-memory [[CurrentPrincipal]] and [[CurrentPrincipalSlot]] layer safe for synchronous `http.App` handlers.
+/// Task-isolated in-memory [[CurrentPrincipal]] and [[CurrentPrincipalSlot]] layer (`caps: []`),
+/// keyed per running job/thread via `std.tasks.job_id()`.
 pub layer CurrentPrincipalMemory: CurrentPrincipal, CurrentPrincipalSlot {
-    let slot: std.sync.Shared<std.sync.Mutex<Option<Principal>>> = new_principal_box()
-    defer release_principal_box(move slot)
+    let slots: std.sync.Shared<std.sync.Mutex<Map<u64, Principal>>> = new_principal_box()
+    defer release_principal_box(move slots)
 
     fn set(p: Option<Principal>) {
-        std.sync.Shared.with_mutex(slot, { mut cur =>
-            cur = p.clone()
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { mut map =>
+            match p {
+                .Some(principal) => map.insert(jid, principal.clone()),
+                .None => {
+                    let _ = map.remove(jid)
+                },
+            }
         })
     }
 
     fn get() -> Option<Principal> {
-        std.sync.Shared.with_mutex(slot, { cur => cur.clone() })
+        let jid = std.tasks.job_id()
+        std.sync.Shared.with_mutex(slots, { map => map.lookup(jid) })
     }
 
     fn require() -> Principal fails { http.Answered } {
-        let .Some(p) = std.sync.Shared.with_mutex(slot, { cur => cur.clone() }) else {
+        let jid = std.tasks.job_id()
+        let .Some(p) = std.sync.Shared.with_mutex(slots, { map => map.lookup(jid) }) else {
             fail http.Answered {
-                answer: HttpException { status_code: 401u16, detail: "Authentication required" }.to_response(),
+                answer: HttpException { status: 401u16, detail: "Authentication required" }.to_response(),
             }
         }
         p
     }
 
     fn require_role(role: str) -> Principal fails { http.Answered } {
-        let .Some(p) = std.sync.Shared.with_mutex(slot, { cur => cur.clone() }) else {
+        let jid = std.tasks.job_id()
+        let .Some(p) = std.sync.Shared.with_mutex(slots, { map => map.lookup(jid) }) else {
             fail http.Answered {
-                answer: HttpException { status_code: 401u16, detail: "Authentication required" }.to_response(),
+                answer: HttpException { status: 401u16, detail: "Authentication required" }.to_response(),
             }
         }
         if !p.has_role(role) {
             fail http.Answered {
-                answer: HttpException { status_code: 403u16, detail: "Missing required role: ${role}" }.to_response(),
+                answer: HttpException { status: 403u16, detail: "Missing required role: ${role}" }.to_response(),
             }
         }
         p
@@ -626,7 +636,7 @@ pub layer RateLimitApp(config: RateLimitConfig): http.App needs { http.App, Rate
         let decision = std.sync.Shared.with_mutex(state, { mut rl => rl.check(key, now) })
 
         if !decision.allowed {
-            return HttpException { status_code: 429u16, detail: "Too Many Requests" }
+            return HttpException { status: 429u16, detail: "Too Many Requests" }
                 .with_header("Retry-After", "${decision.retry_after}")
                 .with_header("X-RateLimit-Limit", "${config.max_requests}")
                 .with_header("X-RateLimit-Remaining", "0")
@@ -794,7 +804,7 @@ pub layer TrustedHostApp(config: TrustedHostConfig): http.App needs { http.App }
             if config.allow_empty_host {
                 return http.App.handle(mut req)
             }
-            return HttpException { status_code: 421u16, detail: "Untrusted host" }.to_response()
+            return HttpException { status: 421u16, detail: "Untrusted host" }.to_response()
         }
         let host = host_without_port(raw_host)
         let allowed = for pat in config.allowed_hosts {
@@ -803,7 +813,7 @@ pub layer TrustedHostApp(config: TrustedHostConfig): http.App needs { http.App }
             false
         }
         if !allowed {
-            return HttpException { status_code: 421u16, detail: "Untrusted host" }.to_response()
+            return HttpException { status: 421u16, detail: "Untrusted host" }.to_response()
         }
         http.App.handle(mut req)
     }
@@ -845,7 +855,7 @@ pub layer ApiVersionApp(config: ApiVersionConfig): http.App needs { http.App } {
                 .None => {
                     if config.require_version_header {
                         return HttpException {
-                            status_code: 400u16,
+                            status: 400u16,
                             detail: "API version header '${header_name}' is required",
                         }.to_response()
                     }
@@ -854,7 +864,7 @@ pub layer ApiVersionApp(config: ApiVersionConfig): http.App needs { http.App } {
                     let ver = raw_ver.trim()
                     if ver.is_empty() && config.require_version_header {
                         return HttpException {
-                            status_code: 400u16,
+                            status: 400u16,
                             detail: "API version header '${header_name}' is required",
                         }.to_response()
                     }
@@ -866,7 +876,7 @@ pub layer ApiVersionApp(config: ApiVersionConfig): http.App needs { http.App } {
                         }
                         if !ok {
                             return HttpException {
-                                status_code: 400u16,
+                                status: 400u16,
                                 detail: "Unsupported API version '${ver}'",
                             }.to_response()
                         }

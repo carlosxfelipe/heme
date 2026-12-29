@@ -17,11 +17,11 @@ pub struct FeedEvent {
 @derive(std.Json, Eq, Show, heme.Schema, heme.Validate)
 pub struct PublishEventIn {
     /// Event topic (2..40 chars)
-    @heme.Schema(example: "deploy")
+    @heme.Schema(example: "deploy", min_len: 2, max_len: 40)
     @heme.Validate(non_empty: true, min_len: 2, max_len: 40)
     pub topic: str
     /// Event payload (1..200 chars)
-    @heme.Schema(example: "ready")
+    @heme.Schema(example: "ready", min_len: 1, max_len: 200)
     @heme.Validate(non_empty: true, min_len: 1, max_len: 200)
     pub payload: str
 }
@@ -39,7 +39,7 @@ pub struct UploadOut {
 @derive(std.Json, Eq, Show, heme.Schema, heme.Validate)
 pub struct SessionLoginIn {
     /// Display nickname (2..40 chars)
-    @heme.Schema(example: "alice")
+    @heme.Schema(example: "alice", min_len: 2, max_len: 40)
     @heme.Validate(non_empty: true, min_len: 2, max_len: 40)
     pub nickname: str
 }

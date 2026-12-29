@@ -233,11 +233,11 @@ pub fn serve_file(req: http.Request, config: StaticConfig) -> Option<http.Respon
     }
     let req_path = match (try std.text.from_utf8_slice(req.path())) {
         .Ok(p) => p,
-        .Err(_) => return .Some(heme.HttpException { status_code: 400u16, detail: "Invalid static path" }.to_response()),
+        .Err(_) => return .Some(heme.HttpException { status: 400u16, detail: "Invalid static path" }.to_response()),
     }
     let rel = strip_url_prefix(req_path, config.url_prefix)?
     let .Some(candidate) = resolve_safe_path(config.root_dir, rel) else {
-        return .Some(heme.HttpException { status_code: 400u16, detail: "Invalid static path" }.to_response())
+        return .Some(heme.HttpException { status: 400u16, detail: "Invalid static path" }.to_response())
     }
     let st = (try std.sys.Fs.stat(candidate)).ok()?
     let resolved_path = match st.kind {
@@ -260,7 +260,7 @@ pub fn serve_file(req: http.Request, config: StaticConfig) -> Option<http.Respon
     let file_stat = (try std.sys.Fs.stat(resolved_path)).ok()?
     if file_stat.len > config.max_file_bytes {
         return .Some(
-            heme.HttpException { status_code: 413u16, detail: "Static file exceeds max_file_bytes" }.to_response()
+            heme.HttpException { status: 413u16, detail: "Static file exceeds max_file_bytes" }.to_response()
         )
     }
     // Verify canonical containment when real-OS resolve is supported (blocks symlink escapes).
@@ -316,7 +316,7 @@ pub fn serve_file(req: http.Request, config: StaticConfig) -> Option<http.Respon
                 match parse_byte_range(range_hdr, total_len) {
                     .Unsatisfiable => {
                         return .Some(
-                            heme.HttpException { status_code: 416u16, detail: "Requested range not satisfiable" }
+                            heme.HttpException { status: 416u16, detail: "Requested range not satisfiable" }
                                 .with_header("Content-Range", "bytes */${total_len}")
                                 .to_response()
                         )

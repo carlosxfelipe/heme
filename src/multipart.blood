@@ -2,27 +2,33 @@
 namespace heme
 
 /// A single parsed part (form field or uploaded file) from a `multipart/form-data` body.
+/// Stores raw bytes once without eagerly allocating a duplicate UTF-8 text copy.
 @derive(Eq, Show)
 pub struct MultipartPart {
     pub name: str
     pub filename: Option<str> = .None
     pub content_type: str = "text/plain"
-    pub body: str = ""
     pub bytes: Vec<u8> = []
 }
 
-/// Returns the exact raw bytes of `p` (preserving binary uploads).
-pub fn MultipartPart.raw_bytes(p: MultipartPart) -> Vec<u8> {
-    if !p.bytes.is_empty() || p.body.is_empty() {
-        p.bytes.clone()
-    } else {
-        std.bytes.of_str(p.body)
-    }
+/// Borrows the exact raw bytes of `p` with zero copy.
+pub fn MultipartPart.as_bytes(p: MultipartPart) -> [u8] from { p } {
+    p.bytes.view_of()
 }
 
-/// Returns the UTF-8 (lossy) text representation of `p`.
+/// Returns an owned copy of the exact raw bytes of `p` (preserving binary uploads).
+pub fn MultipartPart.raw_bytes(p: MultipartPart) -> Vec<u8> {
+    p.bytes.clone()
+}
+
+/// Decodes `p` as UTF-8 (lossy) on demand.
 pub fn MultipartPart.text(p: MultipartPart) -> str {
-    p.body.clone()
+    std.text.from_utf8_lossy(p.bytes.view_of())
+}
+
+/// Decodes `p` as strict UTF-8, failing with `std.Malformed` on invalid byte sequences.
+pub fn MultipartPart.text_strict(p: MultipartPart) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(p.bytes.view_of())?
 }
 
 /// Parsed `multipart/form-data` request body with typed field/file accessors.
@@ -212,7 +218,6 @@ pub fn Multipart.parse(content_type: str, body: [u8]) -> Multipart fails { http.
             name,
             filename,
             content_type: part_ct,
-            body: std.text.from_utf8_lossy(body_slice),
             bytes: move copied,
         })
     }
@@ -235,7 +240,7 @@ pub fn Multipart.from_request(req: http.Request) -> Multipart fails { http.Answe
 pub fn Multipart.field(m: Multipart, name: str) -> Option<str> {
     for part in m.parts {
         if part.name == name && part.filename.is_none() {
-            return .Some(part.body.clone())
+            return .Some(part.text())
         }
     }
     .None

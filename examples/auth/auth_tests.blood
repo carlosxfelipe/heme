@@ -269,6 +269,16 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             assert patch_clear.status == 200u16
             assert !patch_clear.text()?.contains("1995-05-10")
 
+            // Invalid birth_date returns standard 422 ValidationError JSON
+            let bad_birth = alice.patch(
+                "/api/v1/auth/me",
+                "{\"birth_date\":\"1850-05-10\"}",
+            )
+            assert bad_birth.status == 422u16
+            let bad_birth_body = bad_birth.text()?
+            assert bad_birth_body.contains("\"Validation failed\"")
+            assert bad_birth_body.contains("\"birth_date\"")
+
             // Login errors & success
             let bad_login = anon.post(
                 "/api/v1/auth/login",

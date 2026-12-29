@@ -663,7 +663,7 @@ priv layer SecMatrixGuard: ScopedAuthGuard {
         match bearer_token(req) {
             .Some("tok-user") => .Allow(.Some(Principal { id: "bob", roles: ["user"] })),
             .Some("tok-admin") => .Allow(.Some(Principal { id: "alice", roles: ["admin"] })),
-            _ => .Reject(HttpException { status_code: 401u16, detail: "Unauthorized" }.to_response()),
+            _ => .Reject(HttpException { status: 401u16, detail: "Unauthorized" }.to_response()),
         }
     }
 }
