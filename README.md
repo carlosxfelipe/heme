@@ -111,47 +111,15 @@ test "hello with TestClient" {
 
 ```text
 heme/
-├── workspace.blood              # Workspace manifest (core library + packages/* + examples/*)
-├── package.blood                # `heme` library manifest (src: "src")
-├── blood-lint.json              # Blood Lexicon lint rules (`{"lexicon": true}`)
-├── CONTRIBUTING.md              # Contribution policy (fixes-only freeze & verification checklist)
-├── TESTING.md                   # Pre-1.0 testing, dogfooding, and API validation strategy
-├── src/                         # Core framework (`namespace heme`)
-│   ├── schema.blood             # @derive(Schema) compile-time JSON Schema generator
-│   ├── schema_tests.blood
-│   ├── validate.blood           # @derive(Validate) compile-time DTO validator (422 JSON)
-│   ├── validate_tests.blood
-│   ├── input.blood              # @derive(Input) unified compile-time Schema + Validate deriver
-│   ├── input_tests.blood
-│   ├── errors.blood             # FastAPI-style HttpException & HttpErrorDetail (fails { http.Answered })
-│   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
-│   ├── contract.blood           # OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`)
-│   ├── contract_tests.blood
-│   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
-│   ├── scalar_tests.blood
-│   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, BLAKE3 ETag/304, CORS)
-│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuardApp, RateLimiter/CIDR, TrustedHost, ApiVersion, Timing/Log
-│   ├── middleware_extra.blood   # ErrorHandler, BodyLimit, ETag, CacheControl, Compress (gzip), Csrf, HmacAuth
-│   ├── multipart.blood          # Binary-safe multipart/form-data parser
-│   ├── multipart_tests.blood
-│   ├── session.blood            # Server-side SessionApp, SessionStore, CurrentSession, SessionCookie
-│   ├── session_tests.blood
-│   ├── sse.blood                # SseStream, ChunkStream, parse_sse_events, last_event_id, sse_write_json
-│   ├── test_client.blood        # FastAPI-style in-memory TestClient & TestResponse
-│   ├── test_client_tests.blood
-│   ├── middleware_tests.blood   # Unit and loopback tests for middlewares, HttpException, OpenAPI
-│   ├── middleware_extra_tests.blood
-│   ├── sse_tests.blood
-│   └── verify_tests.blood       # pkg/verify property, stateful conformance/security matrix, and VM fuzz tests
+├── src/                   # Core library (`schema`, `validate`, `input`, `errors`, `openapi`, `contract`, `scalar`, `docs`, `middleware`, `multipart`, `session`, `sse`, `test_client`)
 ├── packages/
-│   ├── live/                    # `heme_live` package (`SessionIdGenRandom`, `SystemRateLimitClock`)
-│   └── static/                  # `heme_static` package (`StaticFilesApp`, traversal jail, ETag/304, Range 206/416)
-├── scripts/
-│   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)
-└── examples/
-    ├── todos/                   # Todo List CRUD & /app UI example (`heme_todos`, port 3000)
-    ├── auth/                    # JWT, Argon2id, OTP reset, seed CLI, Admin RBAC & /admin UI example (`heme_auth`, port 8000)
-    └── streaming/               # SSE, NDJSON ChunkStream, Multipart upload, SessionApp & StaticFilesApp demo (`heme_streaming`, port 3001)
+│   ├── live/              # `heme_live` host adapters (`SessionIdGenRandom`, `SystemRateLimitClock`)
+│   └── static/            # `heme_static` static files (`StaticFilesApp`, traversal jail, ETag/304, Range)
+├── examples/
+│   ├── todos/             # Todo List CRUD & `/app` UI (`heme_todos`, :3000)
+│   ├── auth/              # JWT, Argon2id, OTP reset & Admin RBAC UI (`heme_auth`, :8000)
+│   └── streaming/         # SSE, NDJSON, Multipart upload & Session demo (`heme_streaming`, :3001)
+└── scripts/verify.sh      # Full gate (check, lint, test, --guard, --asan, VM fuzz)
 ```
 
 ## Run the Examples

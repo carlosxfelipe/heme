@@ -19,8 +19,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/contract.blood` | OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`, `ContractCheck`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, UX & privacy options, SRI, CSP (`scalar_csp_for`, `connect_src`), and security headers |
 | `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + BLAKE3 `ETag`/`304`, `http.CorsConfig`) |
-| `src/middleware.blood` | `SecurityHeadersApp` (`strict()` + COOP), `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `CurrentPrincipal`, `RedirectApp`, `RateLimitApp` (`trust_proxy`, `trusted_proxies`), `RateLimiter`, `bearer_token`, `real_client_ip`, `is_trusted_proxy` |
-| `src/middleware_extra.blood` | `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp` (gzip), `compute_etag`, `etag_matches`, `sign_hmac_sha256_hex`, `verify_hmac_sha256_hex` |
+| `src/middleware.blood` | `SecurityHeadersApp` (`strict()` + COOP), `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `CurrentPrincipal`, `RedirectApp`, `RateLimitApp` (`trust_proxy`, `trusted_proxies`), `RateLimiter`, `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp` (gzip), `compute_etag`, `etag_matches`, `sign_hmac_sha256_hex`, `verify_hmac_sha256_hex`, `bearer_token`, `real_client_ip`, `is_trusted_proxy` |
 | `src/multipart.blood` | Binary-safe `Multipart` / `MultipartPart` `multipart/form-data` parser (`422` errors) |
 | `src/session.blood` | Server-side `SessionApp`, `SessionStore`, `SessionStoreMemory`, `SessionIdGen`, `CurrentSession`, `SessionCookie` |
 | `src/sse.blood` | `SseStream`, `ChunkStream` (NDJSON & binary), `parse_sse_events`, `last_event_id`, `sse_write_json` |
