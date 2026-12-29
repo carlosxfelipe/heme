@@ -79,12 +79,15 @@ impl http.Status for ValidationError {
 
 /// Returns all validation messages recorded for `field`, or an empty vector.
 pub fn ValidationError.messages_for(err: ValidationError, field: str) -> Vec<str> {
+    let out: Vec<str> = []
     for fe in err.errors {
         if fe.field == field {
-            return fe.messages.clone()
+            for m in fe.messages {
+                out.push(m.clone())
+            }
         }
     }
-    []
+    out
 }
 
 /// Formats `err` as an `http.Response` (`422 application/json`).
@@ -146,10 +149,7 @@ pub fn validate_or_422<T: Validate>(val: T) fails { http.Answered } {
     try {
         validate(val)?
     } catch {
-        ValidationError { message, status, errors } => {
-            let payload = ValidationError { message, status, errors }
-            fail http.Answered { answer: payload.to_response() }
-        },
+        err => fail http.Answered { answer: err.to_response() },
     }
 }
 
@@ -200,10 +200,6 @@ priv fn resolve_rule_msg(custom: str, rule: str, fallback: str) -> str {
         }
     }
     if has_tagged { fallback.clone() } else { custom.clone() }
-}
-
-priv fn is_ascii_whitespace(b: u8) -> bool {
-    b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 priv fn is_hex_byte(b: u8) -> bool {
@@ -276,14 +272,24 @@ priv fn is_valid_url(raw: str) -> bool {
     }
     if rest.is_empty() { return false }
     for i in 0u64..raw.len() {
-        if is_ascii_whitespace(raw.byte(i)) { return false }
+        let b = raw.byte(i)
+        if b <= 0x20u8 || b == 0x7Fu8 || b == '<' || b == '>' || b == '"' || b == '\'' || b == '\\' {
+            return false
+        }
     }
-    let host_end: u64 = match (try rest.find("/")) {
-        .Ok(i) => i,
-        .Err(_) => rest.len(),
+    let host_end: u64 = rest.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            host_end = i
+            break
+        }
     }
     let host = rest[..host_end]
-    !host.is_empty() && !host.starts_with(".") && !host.ends_with(".")
+    if host.is_empty() || host.starts_with(".") || host.ends_with(".") {
+        return false
+    }
+    !host.contains(";")
 }
 
 priv fn is_valid_uuid(raw: str) -> bool {
@@ -640,20 +646,49 @@ priv enum OptionalWrap {
     Patch,
 }
 
-priv fn dv_unwrap_optional(s: std.meta.Schema, ty: std.meta.Ty) -> (OptionalWrap, std.meta.Ty) {
+priv fn dv_unwrap_optional(s: std.meta.Schema, ty: std.meta.Ty) -> (OptionalWrap, std.meta.Ty, std.meta.Def) {
     match std.meta.ty_node(s, ty) {
         std.meta.TyNode.Named { def, args } => {
             let info = std.meta.def_info(s, def)
             if (info.path == "std.Option" || info.name == "Option") && args.len() == 1u64 {
-                (.Opt, args[0u64])
+                (.Opt, args[0u64], def)
             } else if (info.path == "std.FieldPatch" || info.name == "FieldPatch") && args.len() == 1u64 {
-                (.Patch, args[0u64])
+                (.Patch, args[0u64], def)
             } else {
-                (.None, ty)
+                (.None, ty, def)
             }
         },
-        _ => (.None, ty),
+        _ => (.None, ty, std.meta.Def { id: 0u64 }),
     }
+}
+
+priv fn dv_lookup_refined(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Refined> {
+    match std.meta.ty_node(s, ty) {
+        std.meta.TyNode.Named { def, .. } => {
+            match std.meta.def_info(s, def).shape {
+                std.meta.DefShape.Refined { refined } => .Some(refined),
+                _ => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn dv_wrapper_variant_field(
+    s: std.meta.Schema,
+    wrapper_def: std.meta.Def,
+    variant_name: str,
+) -> Option<str> {
+    if std.meta.def_info(s, wrapper_def).shape is std.meta.DefShape.Enum { variants, .. } {
+        for v in variants {
+            if v.name == variant_name && v.fields.len() == 1u64 {
+                if v.fields.get_view(0u64) is .Some(fld) {
+                    return .Some(fld.name.clone())
+                }
+            }
+        }
+    }
+    .None
 }
 
 priv fn dv_is_vec(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
@@ -669,6 +704,7 @@ priv fn dv_is_vec(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
 priv fn dv_is_str(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
     match std.meta.ty_node(s, ty) {
         std.meta.TyNode.Str => true,
+        std.meta.TyNode.View { elem } => dv_is_str(s, elem),
         std.meta.TyNode.Named { def, .. } => std.meta.def_info(s, def).name == "str",
         _ => false,
     }
@@ -757,19 +793,27 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
             fail dv_refuse(f.name, "`len` must be non-negative")
         }
 
+        let (wrap, raw_inner_ty, wrapper_def) = dv_unwrap_optional(s, f.ty)
+        let inner_refined_opt: Option<std.meta.Refined> = if !(wrap is .None) {
+            dv_lookup_refined(s, raw_inner_ty)
+        } else {
+            .None
+        }
         let any_attr_rule = has_req || has_non_empty || has_min_len || has_max_len || has_exact_len
             || has_min || has_max || has_email || has_url || has_uuid || has_date || has_one_of || has_nested
-        let has_refined = f.refined.is_some()
+        let has_refined = f.refined.is_some() || inner_refined_opt.is_some()
         if !any_attr_rule && !has_refined {
             continue
         }
 
-        let (wrap, raw_inner_ty) = dv_unwrap_optional(s, f.ty)
         let is_opt = wrap is .Opt
         let is_patch = wrap is .Patch
         let inner_ty = match f.refined {
             .Some(ref_info) if wrap is .None => ref_info.base,
-            _ => raw_inner_ty,
+            _ => match inner_refined_opt {
+                .Some(ref_info) => ref_info.base,
+                _ => raw_inner_ty,
+            },
         }
         if has_one_of && !dv_is_str(s, inner_ty) {
             fail dv_refuse(f.name, "`one_of` is only supported on `str`, `Option<str>`, or `std.FieldPatch<str>` fields")
@@ -796,6 +840,54 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                     std.meta.inout_arg(errs_p),
                 ],
             ))
+            if !any_attr_rule {
+                continue
+            }
+        } else if inner_refined_opt is .Some(inner_ref) {
+            let var_name = if is_patch { "Set" } else { "Some" }
+            if dv_wrapper_variant_field(s, wrapper_def, var_name) is .Some(vfield_name) {
+                let bind_name = "__heme_ref_${f.name}"
+                let some_pat = std.meta.push_pat(
+                    mut b,
+                    std.meta.PatNode.Variant {
+                        ty: wrapper_def,
+                        variant: var_name,
+                        fields: [
+                            std.meta.PatField {
+                                name: vfield_name,
+                                pat: std.meta.push_pat(mut b, std.meta.PatNode.Bind { name: bind_name.clone() }),
+                            },
+                        ],
+                    },
+                )
+                let val_local = std.meta.local(mut b, bind_name)
+                let holds_ok = std.meta.fn_call(mut b, inner_ref.holds, [std.meta.read_arg(val_local)])
+                let call_val = std.meta.fn_call(
+                    mut b,
+                    fn_val_refined,
+                    [
+                        std.meta.read_arg(pfx_p),
+                        std.meta.read_arg(fname_e),
+                        std.meta.read_arg(holds_ok),
+                        std.meta.read_arg(std.meta.str_lit(mut b, inner_ref.name)),
+                        std.meta.read_arg(std.meta.str_lit(mut b, inner_ref.rule)),
+                        std.meta.read_arg(msg_e),
+                        std.meta.inout_arg(errs_p),
+                    ],
+                )
+                let unit_arm = std.meta.unit(mut b)
+                let wild_p = std.meta.wild_pat(mut b)
+                stmts.push(std.meta.push_expr(
+                    mut b,
+                    std.meta.ExprNode.Match {
+                        scrutinee: fld_e,
+                        arms: [
+                            std.meta.MatchArm { pat: some_pat, has_guard: false, guard: unit_arm, body: call_val },
+                            std.meta.MatchArm { pat: wild_p, has_guard: false, guard: unit_arm, body: unit_arm },
+                        ],
+                    },
+                ))
+            }
             if !any_attr_rule {
                 continue
             }

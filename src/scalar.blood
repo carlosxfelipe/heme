@@ -2,7 +2,6 @@
 /// modeled after `gota/scalar`.
 namespace heme
 
-pub const SCALAR_DEFAULT_VERSION: str = "1.76.0"
 pub const SCALAR_DEFAULT_CDN: str = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.76.0/dist/browser/standalone.js"
 pub const SCALAR_DEFAULT_SRI: str = "sha384-oH1C0RwqcwbVXkC+r8A+4qRoyEUQdtxAzOwumkxZtQBBcsy61FOoPt7B50OVJYYQ"
 
@@ -58,6 +57,22 @@ pub fn ScalarLayout.as_str(l: ScalarLayout) -> str {
     }
 }
 
+/// Developer tools visibility options for Scalar API Reference.
+@derive(Copy, Eq, Show)
+pub enum ScalarDevTools {
+    Never,
+    Always,
+    Localhost,
+}
+
+pub fn ScalarDevTools.as_str(d: ScalarDevTools) -> str {
+    match d {
+        .Never => "never",
+        .Always => "always",
+        .Localhost => "localhost",
+    }
+}
+
 /// Visual, functional, and security configuration for Scalar API Reference.
 pub struct ScalarConfig {
     pub title: str = "API Reference"
@@ -81,8 +96,8 @@ pub struct ScalarConfig {
     pub disable_mcp: bool = true
     /// Hide Scalar's external client launch button by default.
     pub hide_client_button: bool = true
-    /// Control Scalar developer tools (`"never"`, `"always"`, `"localhost"`).
-    pub show_developer_tools: str = "never"
+    /// Control Scalar developer tools visibility.
+    pub show_developer_tools: ScalarDevTools = .Never
     /// Load default Scalar CDN fonts (`fonts.scalar.com`). Disabled by default to avoid extra external requests.
     pub with_default_fonts: bool = false
     /// Emit `<meta name="robots" content="noindex" />` on the docs page.
@@ -91,46 +106,26 @@ pub struct ScalarConfig {
     pub sri: str = ""
     /// Extra origins allowed in CSP `connect-src` when calling external API servers.
     pub connect_src: Vec<str> = []
-    /// Empty uses `scalar_csp_with(...)`; `"-"` omits the CSP header.
+    /// Empty uses `scalar_csp_for(...)`; `"-"` omits the CSP header.
     pub csp: str = ""
     pub csp_report_only: bool = false
 }
 
-/// Returns the standalone CDN URL for a specific `@scalar/api-reference` version.
-pub fn scalar_cdn_url(version: str) -> str {
-    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@${version}/dist/browser/standalone.js"
-}
-
 /// Escapes HTML special characters for safe interpolation in text and attributes.
 pub fn escape_html(raw: str) -> str {
-    let out = ""
-    for ch in raw.chars() {
-        match ch {
-            38u32 => out.push("&amp;"),
-            60u32 => out.push("&lt;"),
-            62u32 => out.push("&gt;"),
-            34u32 => out.push("&#34;"),
-            39u32 => out.push("&#39;"),
-            _ => {
-                // Fast ASCII append; non-ASCII preserved via slice fallback below.
-                if ch < 128u32 {
-                    let b: [u8; 1] = [ch.to_u8()]
-                    if (try std.text.from_utf8_slice(b)) is .Ok(s) {
-                        out.push(s)
-                    }
-                }
-            },
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        match b {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&#34;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push_byte(b),
         }
     }
-    // Preserve full UTF-8 safely when non-ASCII characters exist.
-    if std.text.is_ascii(raw) {
-        return out
-    }
-    raw.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&#34;")
-        .replace("'", "&#39;")
+    out.into_str_lossy()
 }
 
 priv fn scalar_options_json(config: ScalarConfig) -> str {
@@ -153,9 +148,7 @@ priv fn scalar_options_json(config: ScalarConfig) -> str {
     if config.hide_client_button {
         opts.push("hideClientButton", std.json.Value.Bool { value: true })
     }
-    if !config.show_developer_tools.is_empty() {
-        opts.push("showDeveloperTools", std.json.Value.Str { value: config.show_developer_tools.clone() })
-    }
+    opts.push("showDeveloperTools", std.json.Value.Str { value: config.show_developer_tools.as_str() })
     if config.dark_mode is .Some(dm) {
         opts.push("darkMode", std.json.Value.Bool { value: dm })
     }
@@ -236,6 +229,20 @@ pub fn scalar_render_html(config: ScalarConfig) -> str {
     """
 }
 
+priv fn is_safe_csp_token(tok: str) -> bool {
+    if tok.is_empty() {
+        return false
+    }
+    for i in 0u64..tok.len() {
+        let b = tok.byte(i)
+        if b <= 0x20u8 || b == 0x7Fu8 || b == ';' || b == ',' || b == '?' || b == '#'
+            || b == '\'' || b == '"' || b == '\\' || b == '<' || b == '>' {
+            return false
+        }
+    }
+    true
+}
+
 priv fn extract_script_origin(script_url: str) -> Option<str> {
     let scheme_end: u64 = if script_url.starts_with("https://") {
         8u64
@@ -245,14 +252,22 @@ priv fn extract_script_origin(script_url: str) -> Option<str> {
         return .None
     }
     let rest = script_url[scheme_end..]
-    let host_end: u64 = match (try rest.find("/")) {
-        .Ok(idx) => scheme_end + idx,
-        .Err(_) => script_url.len(),
+    let host_end: u64 = script_url.len()
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            host_end = scheme_end + i
+            break
+        }
     }
     if host_end <= scheme_end {
         return .None
     }
-    .Some(script_url[..host_end].clone())
+    let origin = script_url[..host_end]
+    if !is_safe_csp_token(origin) {
+        return .None
+    }
+    .Some(origin.clone())
 }
 
 /// Builds a privacy-hardened Content-Security-Policy header from full [[ScalarConfig]].
@@ -277,26 +292,12 @@ pub fn scalar_csp_for(config: ScalarConfig) -> str {
     }
     for item in config.connect_src {
         let tok = item.trim()
-        if !tok.is_empty() && !tok.contains(";") && !tok.contains("\r") && !tok.contains("\n") {
+        if is_safe_csp_token(tok) {
             connect_src_val.push(" ")
             connect_src_val.push(tok)
         }
     }
     "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src ${font_src}; connect-src ${connect_src_val}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-}
-
-/// Builds a Scalar-compatible Content-Security-Policy header with optional extra `connect-src` origins.
-pub fn scalar_csp_with(script_url: str, connect_src: [str]) -> str {
-    let extras: Vec<str> = []
-    for origin in connect_src {
-        extras.push(origin.clone())
-    }
-    scalar_csp_for(ScalarConfig { script_url: script_url.clone(), connect_src: extras })
-}
-
-/// Builds a Scalar-compatible Content-Security-Policy header for `script_url`.
-pub fn scalar_csp(script_url: str) -> str {
-    scalar_csp_with(script_url, [])
 }
 
 /// Builds an HTTP response serving the Scalar UI with security headers.

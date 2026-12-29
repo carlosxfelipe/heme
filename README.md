@@ -8,8 +8,8 @@
 
 [![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-C4122F?style=flat&labelColor=16090C)](https://blood-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-C4122F?style=flat&labelColor=16090C)](LICENSE)
-[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-C4122F?style=flat&labelColor=16090C)](#run-the-example)
-[![Scalar Docs](https://img.shields.io/badge/Docs-Scalar-C4122F?style=flat&labelColor=16090C)](#run-the-example)
+[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-C4122F?style=flat&labelColor=16090C)](#run-the-examples)
+[![Scalar Docs](https://img.shields.io/badge/Docs-Scalar-C4122F?style=flat&labelColor=16090C)](#run-the-examples)
 [![Early alpha](https://img.shields.io/badge/status-early_alpha-C4122F?style=flat&labelColor=16090C)](#license)
 
 </div>
@@ -221,7 +221,7 @@ blood build streaming_example.main -o ./heme-streaming
 
 ## Benchmarks (Heme vs. Golang)
 
-Local HTTP/1.1 keep-alive benchmarks comparing compiled **Heme** (`Blood 0.0.23`) binaries against equivalent **Golang** (`go1.27.4`) binaries on the same machine (`Intel Core i3-10110U @ 2.10GHz`, 4 threads, Linux `x86_64`, `DisableCompression: true`, `1s` warmup + `5s` measured per endpoint, `0` failed requests).
+Local HTTP/1.1 keep-alive benchmarks comparing compiled **Heme** binaries (measured on `Blood 0.0.23`) against equivalent **Golang** (`go1.27.4`) binaries on the same machine (`Intel Core i3-10110U @ 2.10GHz`, 4 threads, Linux `x86_64`, `DisableCompression: true`, `1s` warmup + `5s` measured per endpoint, `0` failed requests).
 
 ### 1. Todos API (In-Memory CRUD)
 

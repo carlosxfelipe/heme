@@ -15,7 +15,8 @@ pub layer SessionIdGenRandom: heme.SessionIdGen needs { std.sys.Random, std.sys.
         let raw = try { std.sys.Random.bytes(16u64)? } catch {
             std.os.Errno { code } => {
                 std.sys.Stdio.eprintln("session random bytes failed (errno=${code})")
-                return "fallback-session-id"
+                assert false
+                return ""
             },
         }
         let out = std.bytes.Bytes.with_capacity(32u64)

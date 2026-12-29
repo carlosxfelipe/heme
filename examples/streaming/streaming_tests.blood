@@ -133,3 +133,58 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
         assert (out.header("Set-Cookie") ?? "").contains("Max-Age=0")
     }
 }
+
+test "Streaming failure paths (422 upload/validation), post-rotation cookie invalidation, and OpenAPI contract" {
+    let spec = streaming_openapi_json()
+    let same = heme.check_openapi_contract(spec, spec)
+    assert same.compatible
+    let broken = spec.replace("\"/events\"", "\"/v2/events\"")
+    let drift = heme.check_openapi_contract(spec, broken)
+    assert !drift.compatible
+
+    provide {
+        EventFeedMemory,
+        heme.SessionStoreMemory,
+        heme.SessionIdGenCounter("rot"),
+        heme.CurrentSessionMemory,
+        StreamingApiLive,
+        StreamingApi.Http.App,
+        heme.SessionApp(heme.SessionConfig { cookie_name: "demo_sid" }),
+    } {
+        let client = heme.TestClient.with_json()
+
+        // Validation 422 on blank event fields and blank session nickname
+        let bad_ev = client.post("/events", "{\"topic\":\"   \",\"payload\":\"\"}")
+        assert bad_ev.status == 422u16
+        let bad_nick = client.post("/session/login", "{\"nickname\":\"   \"}")
+        assert bad_nick.status == 422u16
+
+        // Multipart 422 on missing/wrong Content-Type and missing required field
+        let anon_raw = heme.TestClient.new()
+        assert anon_raw.post("/upload", "plain-body").status == 422u16
+        assert client.post("/upload", "{\"title\":\"x\"}").status == 422u16
+        let missing_title_mp = "--b\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nhi\r\n--b--\r\n"
+        let missing_title = client.post(
+            "/upload",
+            missing_title_mp,
+            [("Content-Type", "multipart/form-data; boundary=b")],
+        )
+        assert missing_title.status == 422u16
+
+        // Session rotation invalidates the pre-rotation cookie
+        let s1 = client.get("/session")
+        assert s1.status == 200u16
+        let old_sid = client.cookie("demo_sid") ?? ""
+        assert old_sid == "rot-1"
+
+        let login = client.post_json("/session/login", SessionLoginIn { nickname: "alice" })
+        assert login.status == 200u16
+        assert client.cookie("demo_sid") == .Some("rot-2")
+
+        let stale = heme.TestClient.new()
+        let stale_resp = stale.get("/session", [("Cookie", "demo_sid=${old_sid}")])
+        assert stale_resp.status == 200u16
+        assert stale_resp.json<SessionStatusOut>()? == SessionStatusOut { visits: 1u64, nickname: "guest" }
+        assert stale.cookie("demo_sid") == .Some("rot-3")
+    }
+}

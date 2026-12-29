@@ -1,7 +1,7 @@
 namespace heme
 
 @derive(Validate)
-pub struct SampleAddress {
+priv struct SampleAddress {
     @Validate(non_empty: true, min_len: 2, msg: "City must have at least 2 characters")
     pub city: str
     @Validate(len: 8)
@@ -9,7 +9,7 @@ pub struct SampleAddress {
 }
 
 @derive(Validate)
-pub struct SampleSignup {
+priv struct SampleSignup {
     @Validate(non_empty: true, min_len: 3, max_len: 20, msg: "non_empty:Name is required|min_len:Name too short|max_len:Name too long")
     pub name: str
     @Validate(non_empty: true, email: true)
@@ -176,7 +176,7 @@ test "Validate enforces one_of and struct-level check validators including neste
     assert bad.messages_for("reset") == ["Password is too common"]
 }
 
-pub type SampleEvenU64 = u64 where self % 2u64 == 0u64 && self > 0u64
+priv type SampleEvenU64 = u64 where self % 2u64 == 0u64 && self > 0u64
 
 @derive(std.Json, Schema, Validate)
 priv struct PatchAndRefinedDto {
@@ -191,6 +191,12 @@ priv struct PatchAndRefinedDto {
     pub confirm: std.FieldPatch<bool> = .Unchanged
 }
 
+@derive(Copy, Schema, Validate)
+priv struct OptRefinedValidateDto {
+    pub opt_even: Option<SampleEvenU64> = .None
+    pub patch_even: std.FieldPatch<SampleEvenU64> = .Unchanged
+}
+
 test "Validate natively checks Blood refined `where` types and std.FieldPatch fields" {
     validate(PatchAndRefinedDto {
         count: SampleEvenU64(4u64),
@@ -199,6 +205,12 @@ test "Validate natively checks Blood refined `where` types and std.FieldPatch fi
         score: .Unchanged,
         confirm: .Set { value: true },
     })?
+
+    validate(OptRefinedValidateDto {
+        opt_even: .Some(SampleEvenU64(6u64)),
+        patch_even: .Set { value: SampleEvenU64(8u64) },
+    })?
+    assert Schema.schema_json<OptRefinedValidateDto>().contains("integer")
 
     assert SampleEvenU64.check(3u64) is .None
     assert (try std.json.decode<PatchAndRefinedDto>(r#"{"count":3,"confirm":true}"#)) is .Err(std.json.Bad { .. })
@@ -215,8 +227,36 @@ test "Validate natively checks Blood refined `where` types and std.FieldPatch fi
     } catch {
         err => err,
     }
+    assert bad.messages_for("missing").is_empty()
     assert !bad.messages_for("name").is_empty()
     assert !bad.messages_for("birth_date").is_empty()
     assert !bad.messages_for("score").is_empty()
     assert !bad.messages_for("confirm").is_empty()
+
+    let merged = ValidationError {
+        errors: [
+            FieldError { field: "email", messages: ["a"] },
+            FieldError { field: "email", messages: ["b"] },
+        ],
+    }
+    assert merged.messages_for("email") == ["a", "b"]
+
+    let root_v = Validator.new()
+    root_v.add("", "body invalid")
+    let root_errs: Vec<FieldError> = []
+    root_v.drain_into(mut root_errs)
+    assert root_errs[0u64].field == "body"
+
+    let bad_url = try {
+        validate(SampleSignup {
+            name: "Carlos",
+            email: "carlos@example.com",
+            age: 30u16,
+            website: .Some("http://?evil"),
+        })?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+    assert !bad_url.messages_for("website").is_empty()
 }

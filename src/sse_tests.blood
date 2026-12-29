@@ -24,11 +24,13 @@ priv layer TestSseLive: TestSseApi {
         let s = SseStream.new().with_header("X-Stream-Mode", "sse")
         s.push_comment("keepalive\nline2")
         s.push_retry(1500u64)
-        s.push_json_with_id("${start_seq + 1u64}", "token", StreamTokenEvent {
+        s.push_json("token", StreamTokenEvent {
             seq: start_seq + 1u64,
             token: "hello",
-        })
-        s.push_event_with_id("${start_seq + 2u64}", "done", "ok")
+        }, "${start_seq + 1u64}")
+        s.push_event("done", "ok", "${start_seq + 2u64}")
+        s.push_event("", "unnamed-note")
+        s.push_json("meta", StreamTokenEvent { seq: 0u64, token: "noid" })
         fail http.Answered { answer: s.to_response() }
     }
 }
@@ -54,22 +56,29 @@ test "SseStream builds compliant text/event-stream responses and skips gzip comp
 
         let raw = std.text.from_utf8_slice(resp.body.as_bytes())?
         let events = parse_sse_events(raw)?
-        assert events.len() == 2u64
+        assert events.len() == 4u64
         assert events[0u64].id == "5"
         assert events[0u64].event == "token"
         assert events[0u64].data.contains("\"token\":\"hello\"")
         assert events[1u64].id == "6"
         assert events[1u64].event == "done"
         assert events[1u64].data == "ok"
+        assert events[2u64].event == "message"
+        assert events[2u64].data == "unnamed-note"
+        assert events[3u64].event == "meta"
     }
 }
 
 test "SseStream neutralizes CRLF injection in event and id fields" {
     let s = SseStream.new()
-    s.push_event_with_id("1\r\nid: forged", "msg\r\ndata: injected", "line1\r\nline2")
+    s.push_event("msg\r\ndata: injected", "line1\r\nline2", "1\r\nid: forged")
     let raw = std.text.from_utf8_slice(s.as_bytes())?
+    assert !raw.contains("\nid: forged")
+    assert !raw.contains("\ndata: injected")
     let events = parse_sse_events(raw)?
     assert events.len() == 1u64
+    assert !events[0u64].id.contains("\r") && !events[0u64].id.contains("\n")
+    assert !events[0u64].event.contains("\r") && !events[0u64].event.contains("\n")
     assert events[0u64].data == "line1\nline2"
 }
 
@@ -104,7 +113,52 @@ test "ChunkStream builds NDJSON and binary streaming responses" {
     let bin = ChunkStream.new("application/octet-stream").with_status(206u16)
     let raw_bytes: Vec<u8> = [0x00u8, 0xFEu8, 0xFFu8]
     bin.write_bytes(raw_bytes.view_of())
+    assert bin.as_bytes() == raw_bytes.view_of()
     let bin_resp = bin.to_response()
     assert bin_resp.status == 206u16
     assert bin_resp.body.as_bytes() == raw_bytes.view_of()
+
+    let txt = ChunkStream.new("text/plain")
+    txt.write("hello-")
+    txt.write_line("world")
+    assert std.text.from_utf8_slice(txt.as_bytes())? == "hello-world\n"
+    let txt_resp = txt.to_response()
+    assert std.text.from_utf8_slice(txt_resp.body.as_bytes())? == "hello-world\n"
+}
+
+priv const RAW_SSE_ID_ROUTE: u32 = 9102u32
+
+priv layer RawLastIdApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/raw-last-id", RAW_SSE_ID_ROUTE)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let id = last_event_id(req) ?? "none"
+        http.Response.text(200u16, move id)
+    }
+}
+
+test "last_event_id extracts trimmed Last-Event-ID and sse_write_json formats live writer frame" {
+    provide { RawLastIdApp } {
+        let with_id = http.call(.Get, "/raw-last-id", "Last-Event-ID:  42 \r\n")
+        assert with_id.status == 200u16
+        assert std.text.from_utf8_slice(with_id.body.as_bytes())? == "42"
+
+        let blank_id = http.call(.Get, "/raw-last-id", "Last-Event-ID:   \r\n")
+        assert std.text.from_utf8_slice(blank_id.body.as_bytes())? == "none"
+
+        let missing_id = http.call(.Get, "/raw-last-id")
+        assert std.text.from_utf8_slice(missing_id.body.as_bytes())? == "none"
+    }
+
+    let live_tx = std.bytes.Bytes.new()
+    let date_hdr = std.bytes.of_str("Mon, 01 Jan 2024 00:00:00 GMT")
+    let w = http.SseWriter.begin(mut live_tx, 200u16, date_hdr.view_of())
+    sse_write_json(w, mut live_tx, "token", "9", StreamTokenEvent { seq: 9u64, token: "live" })
+    w.finish()
+    let wire = live_tx.into_str_lossy()
+    assert wire.contains("event: token")
+    assert wire.contains("id: 9")
+    assert wire.contains("\"token\":\"live\"")
 }

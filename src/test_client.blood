@@ -21,9 +21,7 @@ pub fn TestResponse.text(r: TestResponse) -> str fails { std.Malformed } {
 
 /// Decodes the response body as lossy UTF-8 text.
 pub fn TestResponse.text_lossy(r: TestResponse) -> str {
-    let b = std.bytes.Bytes.new()
-    b.push_bytes(r.raw.body.as_bytes())
-    b.into_str_lossy()
+    std.text.from_utf8_lossy(r.raw.body.as_bytes())
 }
 
 /// Returns a borrowed byte view of the response body.
@@ -31,14 +29,13 @@ pub fn TestResponse.bytes(r: TestResponse) -> [u8] from { r } {
     r.raw.body.as_bytes()
 }
 
-/// Decodes the response body as JSON of type `T`.
-pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { std.Malformed, std.json.Bad } {
-    let text = r.text()?
-    std.json.decode<T>(text)?
+/// Decodes the response body directly from UTF-8 bytes as JSON of type `T`.
+pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { std.json.Bad } {
+    std.json.decode_bytes<T>(r.raw.body.as_bytes())?
 }
 
 /// Decodes the response body as a dynamic JSON value.
-pub fn TestResponse.json_value(r: TestResponse) -> std.json.Value fails { std.Malformed, std.json.Bad } {
+pub fn TestResponse.json_value(r: TestResponse) -> std.json.Value fails { std.json.Bad } {
     r.json<std.json.Value>()?
 }
 
@@ -68,27 +65,28 @@ pub fn TestClient.with_bearer(token: str) -> TestClient {
 }
 
 priv fn tc_upsert(mut pairs: Vec<(str, str)>, key: str, value: str, case_insensitive: bool) {
-    let needle = if case_insensitive { std.text.lower(key.trim()) } else { key.trim() }
+    let clean_key = sanitize_header_name(key)
+    if clean_key.is_empty() {
+        return
+    }
+    let clean_val = sanitize_header_value(value)
+    let needle = if case_insensitive { std.text.lower(clean_key) } else { clean_key.clone() }
     for i in 0u64..pairs.len() {
         let cur = if case_insensitive { std.text.lower(pairs[i].0) } else { pairs[i].0 }
         if cur == needle {
-            pairs[i] = (key.trim(), value.clone())
+            pairs[i] = (clean_key, clean_val)
             return
         }
     }
-    pairs.push((key.trim(), value.clone()))
+    pairs.push((clean_key, clean_val))
 }
 
 priv fn tc_remove(mut pairs: Vec<(str, str)>, key: str, case_insensitive: bool) {
     let needle = if case_insensitive { std.text.lower(key.trim()) } else { key.trim() }
-    let next: Vec<(str, str)> = []
-    for pair in pairs {
+    pairs.retain { pair =>
         let cur = if case_insensitive { std.text.lower(pair.0) } else { pair.0 }
-        if cur != needle {
-            next.push(pair.clone())
-        }
+        cur != needle
     }
-    pairs = move next
 }
 
 priv fn tc_has_header_ci(pairs: [(str, str)], key: str) -> bool {
@@ -119,9 +117,20 @@ priv fn tc_apply_set_cookie(mut jar: Vec<(str, str)>, raw_value: str) {
     if !expired {
         for i in 1u64..segments.len() {
             let attr = std.text.lower(segments[i].trim())
-            if attr == "max-age=0" || attr.starts_with("max-age=-") {
-                expired = true
-                break
+            if (try attr.find("=")) is .Ok(attr_eq) {
+                let attr_name = attr[..attr_eq].trim()
+                let attr_val = attr[(attr_eq + 1u64)..].trim()
+                if attr_name == "max-age" {
+                    let age_expired = try {
+                        std.num.parse_i64(attr_val)? <= 0i64
+                    } catch {
+                        std.Overflow | std.Malformed { .. } => attr_val.starts_with("-"),
+                    }
+                    if age_expired {
+                        expired = true
+                        break
+                    }
+                }
             }
         }
     }
@@ -186,6 +195,26 @@ pub fn TestClient.cookie(c: TestClient, name: str) -> Option<str> {
     .None
 }
 
+priv fn tc_append_header_lines(mut raw_headers: str, pairs: [(str, str)]) {
+    for pair in pairs {
+        let k = sanitize_header_name(pair.0)
+        if !k.is_empty() {
+            raw_headers.push("${k}: ${sanitize_header_value(pair.1)}\r\n")
+        }
+    }
+}
+
+priv fn tc_append_cookie_header(mut raw_headers: str, cookies: [(str, str)]) {
+    raw_headers.push("Cookie: ")
+    for i in 0u64..cookies.len() {
+        if i > 0u64 {
+            raw_headers.push("; ")
+        }
+        raw_headers.push("${sanitize_cookie_name(cookies[i].0)}=${sanitize_cookie_token(cookies[i].1)}")
+    }
+    raw_headers.push("\r\n")
+}
+
 /// Sends an in-memory HTTP request through `http.call`, merging default headers and cookies
 /// and recording any `Set-Cookie` headers from the response.
 pub fn TestClient.request(
@@ -195,23 +224,24 @@ pub fn TestClient.request(
     headers: [(str, str)] = [],
     body: str = "",
 ) -> TestResponse needs { http.App } {
-    let merged: Vec<(str, str)> = []
-    for pair in c.headers {
-        tc_upsert(mut merged, pair.0, pair.1, true)
-    }
-    for pair in headers {
-        tc_upsert(mut merged, pair.0, pair.1, true)
-    }
-    if !c.cookies.is_empty() && !tc_has_header_ci(merged.view_of(), "Cookie") {
-        let cookie_parts: Vec<str> = []
-        for pair in c.cookies {
-            cookie_parts.push("${pair.0}=${pair.1}")
-        }
-        tc_upsert(mut merged, "Cookie", std.text.join(cookie_parts, "; "), true)
-    }
     let raw_headers = ""
-    for pair in merged {
-        raw_headers.push("${pair.0}: ${pair.1}\r\n")
+    if headers.is_empty() {
+        tc_append_header_lines(mut raw_headers, c.headers.view_of())
+        if !c.cookies.is_empty() && !tc_has_header_ci(c.headers.view_of(), "Cookie") {
+            tc_append_cookie_header(mut raw_headers, c.cookies.view_of())
+        }
+    } else {
+        let merged: Vec<(str, str)> = []
+        for pair in c.headers {
+            merged.push(pair.clone())
+        }
+        for pair in headers {
+            tc_upsert(mut merged, pair.0, pair.1, true)
+        }
+        tc_append_header_lines(mut raw_headers, merged.view_of())
+        if !c.cookies.is_empty() && !tc_has_header_ci(merged.view_of(), "Cookie") {
+            tc_append_cookie_header(mut raw_headers, c.cookies.view_of())
+        }
     }
     let resp = http.call(method, path, raw_headers, body)
     tc_update_cookies_from_response(mut c.cookies, resp.headers)
@@ -260,14 +290,19 @@ priv fn tc_send_json<T: std.Json>(
     payload: T,
     headers: [(str, str)],
 ) -> TestResponse needs { http.App } {
+    let encoded = std.json.encode(payload)
+    if tc_has_header_ci(headers, "Content-Type") || tc_has_header_ci(c.headers.view_of(), "Content-Type") {
+        return c.request(method, path, headers, encoded)
+    }
+    if headers.is_empty() {
+        return c.request(method, path, [("Content-Type", "application/json")], encoded)
+    }
     let hdrs: Vec<(str, str)> = []
     for pair in headers {
         hdrs.push(pair.clone())
     }
-    if !tc_has_header_ci(hdrs.view_of(), "Content-Type") {
-        hdrs.push(("Content-Type", "application/json"))
-    }
-    c.request(method, path, hdrs.view_of(), std.json.encode(payload))
+    hdrs.push(("Content-Type", "application/json"))
+    c.request(method, path, hdrs.view_of(), encoded)
 }
 
 /// Sends an in-memory `POST` request with `payload` serialized as JSON.

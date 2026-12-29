@@ -1,7 +1,7 @@
 namespace heme
 
 @derive(Copy, Schema)
-pub enum SamplePriority {
+priv enum SamplePriority {
     Low,
     Normal,
     High,
@@ -9,7 +9,7 @@ pub enum SamplePriority {
 
 /// A sample item.
 @derive(Schema)
-pub struct SampleTodo {
+priv struct SampleTodo {
     /// Unique identifier
     pub id: u64
     /// Task title
@@ -22,17 +22,18 @@ pub struct SampleTodo {
 
 test "derive Schema generates OpenAPI component schemas with zero duplication" {
     assert Schema.schema_name<SamplePriority>() == "SamplePriority"
-    let prio_json = Schema.schema_json<SamplePriority>()
-    assert prio_json.contains(r#""type":"string""#)
-    assert prio_json.contains(r#""Low""#)
-    assert prio_json.contains(r#""High""#)
+    let prio_doc = std.json.decode<std.json.Value>(Schema.schema_json<SamplePriority>())?
+    assert prio_doc.get("type")?.as_str() == .Some("string")
+    assert prio_doc.get("enum")?.at(0u64)?.as_str() == .Some("Low")
+    assert prio_doc.get("enum")?.at(2u64)?.as_str() == .Some("High")
 
     assert Schema.schema_name<SampleTodo>() == "SampleTodo"
-    let todo_json = Schema.schema_json<SampleTodo>()
-    assert todo_json.contains(r#""description":"A sample item.""#)
-    assert todo_json.contains(r##""$ref":"#/components/schemas/SamplePriority""##)
-    assert todo_json.contains(r#""example":"Buy coffee""#)
-    assert todo_json.contains(r#""required":["id","title"]"#)
+    let todo_doc = std.json.decode<std.json.Value>(Schema.schema_json<SampleTodo>())?
+    assert todo_doc.get("description")?.as_str() == .Some("A sample item.")
+    assert todo_doc.get("properties")?.get("priority")?.get("$$ref")?.as_str() == .Some("#/components/schemas/SamplePriority")
+    assert todo_doc.get("properties")?.get("title")?.get("example")?.as_str() == .Some("Buy coffee")
+    assert todo_doc.get("required")?.at(0u64)?.as_str() == .Some("id")
+    assert todo_doc.get("required")?.at(1u64)?.as_str() == .Some("title")
 
     let reg: Map<str, str> = Map.new()
     Schema.register_schemas<SampleTodo>(mut reg)
@@ -41,7 +42,7 @@ test "derive Schema generates OpenAPI component schemas with zero duplication" {
 }
 
 @derive(Schema)
-pub struct ConstrainedUser {
+priv struct ConstrainedUser {
     @Schema(min_len: 3, max_len: 40, pattern: "^[a-z0-9_]+$")
     pub username: str
     @Schema(email: true)
@@ -113,13 +114,19 @@ test "derive Schema emits JSON Schema constraints, formats, deprecated, nullable
     assert patch_prio_json == opt_prio_json
 }
 
-pub type SamplePort = u16 where self >= 1u16
+priv type SamplePort = u16 where self >= 1u16
 
 @derive(Schema)
 priv struct AdvancedSchemaDto {
     pub port: SamplePort
+    pub opt_port: Option<SamplePort> = .None
+    pub port_list: Vec<SamplePort> = []
     @Schema(one_of: "email,sms")
     pub channel: str
+    @Schema(len: 4)
+    pub code: str
+    pub offset: i64 = -42i64
+    pub ratio: f64 = 0.5f64
     @Schema(date: true)
     pub birth_date: std.FieldPatch<str> = .Unchanged
     pub alt_priority: std.FieldPatch<SamplePriority> = .Unchanged
@@ -134,9 +141,23 @@ test "derive Schema handles std.meta.Refined, one_of enums, and std.FieldPatch n
     assert port.get("type")?.as_str() == .Some("integer")
     assert port.get("minimum")?.as_i64() == .Some(0i64)
 
+    let opt_port = props.get("opt_port")?
+    assert opt_port.get("type")?.at(0u64)?.as_str() == .Some("integer")
+    assert opt_port.get("type")?.at(1u64)?.as_str() == .Some("null")
+
+    let port_list = props.get("port_list")?
+    assert port_list.get("items")?.get("type")?.as_str() == .Some("integer")
+
     let ch = props.get("channel")?
     assert ch.get("enum")?.at(0u64)?.as_str() == .Some("email")
     assert ch.get("enum")?.at(1u64)?.as_str() == .Some("sms")
+
+    let code = props.get("code")?
+    assert code.get("minLength")?.as_i64() == .Some(4i64)
+    assert code.get("maxLength")?.as_i64() == .Some(4i64)
+
+    assert props.get("offset")?.get("default")?.as_i64() == .Some(-42i64)
+    assert props.get("ratio")?.get("default")?.as_f64() == .Some(0.5f64)
 
     let bd = props.get("birth_date")?
     assert bd.get("format")?.as_str() == .Some("date")
@@ -147,6 +168,13 @@ test "derive Schema handles std.meta.Refined, one_of enums, and std.FieldPatch n
     assert ap.get("anyOf")?.at(0u64)?.get("$$ref")?.as_str() == .Some("#/components/schemas/SamplePriority")
     assert ap.get("anyOf")?.at(1u64)?.get("type")?.as_str() == .Some("null")
 
-    // FieldPatch<T> defaults/is optional so only `port` and `channel` are required.
-    assert raw.contains(r#""required":["port","channel"]"#)
+    // Vec<Option<SamplePriority>> and Map<str, FieldPatch<SamplePriority>> must preserve nullability.
+    let vec_opt = std.json.decode<std.json.Value>(Schema.schema_json<Vec<Option<SamplePriority>>>())?
+    assert vec_opt.get("items")?.get("anyOf")?.at(1u64)?.get("type")?.as_str() == .Some("null")
+
+    let map_patch = std.json.decode<std.json.Value>(Schema.schema_json<Map<str, std.FieldPatch<SamplePriority>>>())?
+    assert map_patch.get("additionalProperties")?.get("anyOf")?.at(1u64)?.get("type")?.as_str() == .Some("null")
+
+    // FieldPatch<T> defaults/is optional so only `port`, `channel`, and `code` are required.
+    assert raw.contains(r#""required":["port","channel","code"]"#)
 }

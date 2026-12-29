@@ -148,3 +148,20 @@ test "fuzz: resolve_safe_path never traps or escapes" (seed: u64, mut t: std.Tap
     }
     assert safe
 }
+
+test "StaticFilesApp handles invalid vs overflowing Range syntax safely" {
+    let cfg = Config { root_dir: "/public", url_prefix: "/assets" }
+    provide { std.sys.MemFs(), FallbackLive, FallbackApi.Http.App, StaticFilesApp(cfg) } {
+        (try std.sys.Fs.make_dir_all("/public"))?
+        (try std.sys.Fs.write("/public/hello.txt", std.bytes.of_str("0123456789")))?
+
+        // Overflowing suffix clamps to full file [0..9] (206), non-numeric syntax ignores Range (200).
+        let huge = http.call(.Get, "/assets/hello.txt", "Range: bytes=-999999999999999999999999\r\n")
+        assert huge.status == 206u16
+        assert huge.header("Content-Range") == .Some("bytes 0-9/10")
+
+        let junk = http.call(.Get, "/assets/hello.txt", "Range: bytes=-abc\r\n")
+        assert junk.status == 200u16
+        assert std.text.from_utf8_lossy(junk.body.as_bytes()) == "0123456789"
+    }
+}

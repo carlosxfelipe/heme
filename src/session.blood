@@ -32,11 +32,22 @@ pub struct SessionCookie {
     pub same_site: Option<SameSite> = .Some(.Lax)
 }
 
+priv fn sanitize_cookie_name(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b > 0x20u8 && b != 0x7Fu8 && b != ';' && b != '=' {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
 priv fn sanitize_cookie_token(raw: str) -> str {
     let out = std.bytes.Bytes.with_capacity(raw.len())
     for i in 0u64..raw.len() {
         let b = raw.byte(i)
-        if b != '\r' && b != '\n' && b != ';' {
+        if b >= 0x20u8 && b != 0x7Fu8 && b != ';' {
             out.push_byte(b)
         }
     }
@@ -46,7 +57,7 @@ priv fn sanitize_cookie_token(raw: str) -> str {
 /// Formats `c` as an RFC 6265 `Set-Cookie` header value.
 pub fn SessionCookie.to_header_value(c: SessionCookie) -> str {
     let out: str = ""
-    out.push(sanitize_cookie_token(c.name))
+    out.push(sanitize_cookie_name(c.name))
     out.push("=")
     out.push(sanitize_cookie_token(c.value))
     if c.path is .Some(p) {
@@ -135,7 +146,7 @@ pub fn Session.remove(mut s: Session, key: str) -> Option<str> {
 
 /// Session ID generator service used by [[SessionApp]].
 /// Production deployments should back this with a CSPRNG layer (e.g. `std.sys.Random`).
-pub service SessionIdGen {
+pub shareable service SessionIdGen {
     fn next_id() -> str
 }
 
@@ -150,7 +161,7 @@ pub layer SessionIdGenCounter(prefix: str): SessionIdGen {
 }
 
 /// Backing store for server-side sessions used by [[SessionApp]].
-pub service SessionStore {
+pub shareable service SessionStore {
     fn load_session(id: str) -> Option<Session>
     fn save_session(s: Session)
     fn delete_session(id: str)
@@ -164,7 +175,7 @@ priv fn release_session_store_box(move b: std.sync.Shared<std.sync.Mutex<Map<str
     std.sync.Shared.release_mutex(move b)
 }
 
-/// In-memory [[SessionStore]] layer safe for synchronous `http.App` handlers and offline tests.
+/// In-memory [[SessionStore]] layer protected by `Shared<Mutex<...>>` for multi-task handlers and offline tests.
 pub layer SessionStoreMemory: SessionStore {
     let store: std.sync.Shared<std.sync.Mutex<Map<str, Session>>> = new_session_store_box()
     defer release_session_store_box(move store)
@@ -309,7 +320,9 @@ pub layer CurrentSessionMemory: CurrentSession, CurrentSessionSlot {
                     removed
                 },
                 .None => {
-                    map.insert(jid, SessionOutcome { session: .None, rotate: cur.rotate, destroy: false })
+                    if cur.rotate {
+                        map.insert(jid, SessionOutcome { session: .None, rotate: true, destroy: false })
+                    }
                     .None
                 },
             }
@@ -363,7 +376,7 @@ priv fn build_session_cookie(config: SessionConfig, value: str, max_age: Option<
 }
 
 /// Middleware layer loading/persisting server-side sessions via [[SessionStore]] and populating
-/// [[CurrentSession]] for the duration of each request (`Save`, `Rotate`, `Destroy`).
+/// [[CurrentSession]] for the duration of each request (via [[SessionOutcome]]).
 pub layer SessionApp(config: SessionConfig): http.App
     needs { http.App, SessionStore, SessionIdGen, CurrentSessionSlot } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {

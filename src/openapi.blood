@@ -13,9 +13,12 @@ pub struct OpenApiConfig {
     pub bearer_auth: bool = false
     /// When `true` and `bearer_auth` is enabled, operations with `EndpointContract.is_public == false` automatically document `bearerAuth`.
     pub auto_bearer_auth: bool = true
+    /// Optional component schema name used for error responses in [[OperationDoc.errors]].
+    /// When empty, auto-detects `"ErrorResponse"`, `"ApiErrorBody"`, or `"HttpErrorDetail"`.
+    pub error_schema: str = ""
 }
 
-/// Optional per-operation metadata override (tags, detailed description, error responses).
+/// Single HTTP error status description inside [[OperationDoc.errors]].
 pub struct ApiErrorDoc {
     pub status: u16
     pub description: str
@@ -46,14 +49,6 @@ pub fn SchemaRegistry.new() -> SchemaRegistry {
 
 pub fn SchemaRegistry.add<T: Schema>(mut reg: SchemaRegistry) {
     Schema.register_schemas<T>(mut reg.schemas)
-}
-
-priv fn oapi_str(s: str) -> std.json.Value {
-    std.json.Value.Str { value: s.clone() }
-}
-
-priv fn oapi_num(text: str) -> std.json.Value {
-    std.json.Value.Number { value: std.json.Number { text: text.clone() } }
 }
 
 priv fn oapi_parse_json(raw: str) -> std.json.Value {
@@ -112,14 +107,24 @@ priv fn oapi_unwrap_generic(type_name: str, wrapper: str) -> Option<str> {
 }
 
 priv fn oapi_split_map_args(inner: str) -> Option<(str, str)> {
-    let depth: u64 = 0u64
+    let angle: u64 = 0u64
+    let paren: u64 = 0u64
+    let bracket: u64 = 0u64
     for i in 0u64..inner.len() {
         let b = inner.byte(i)
         if b == '<' {
-            depth += 1u64
-        } else if b == '>' && depth > 0u64 {
-            depth -= 1u64
-        } else if b == ',' && depth == 0u64 {
+            angle += 1u64
+        } else if b == '>' && angle > 0u64 {
+            angle -= 1u64
+        } else if b == '(' {
+            paren += 1u64
+        } else if b == ')' && paren > 0u64 {
+            paren -= 1u64
+        } else if b == '[' {
+            bracket += 1u64
+        } else if b == ']' && bracket > 0u64 {
+            bracket -= 1u64
+        } else if b == ',' && angle == 0u64 && paren == 0u64 && bracket == 0u64 {
             let k = inner[..i].trim()
             let v = inner[(i + 1u64)..].trim()
             if !k.is_empty() && !v.is_empty() {
@@ -152,30 +157,40 @@ priv fn oapi_resolve_schema_name(type_name: str, schemas: Map<str, str>) -> Opti
     .None
 }
 
+priv fn oapi_unwrap_any(type_name: str, prefixes: [str]) -> Option<str> {
+    for p in prefixes {
+        if oapi_unwrap_generic(type_name, p) is .Some(inner) {
+            return .Some(inner)
+        }
+    }
+    .None
+}
+
 priv fn oapi_schema_for_type(type_name: str, schemas: Map<str, str>) -> std.json.Value {
     let trimmed = type_name.trim()
-    if oapi_unwrap_generic(trimmed, "Option") is .Some(inner) {
+    if oapi_unwrap_any(trimmed, ["Option", "std.Option", "FieldPatch", "std.FieldPatch"]) is .Some(inner) {
+        return ds_make_nullable(oapi_schema_for_type(inner, schemas))
+    }
+    if oapi_unwrap_any(trimmed, ["With", "http.With"]) is .Some(inner) {
         return oapi_schema_for_type(inner, schemas)
     }
-    if oapi_unwrap_generic(trimmed, "FieldPatch") is .Some(inner) {
-        return oapi_schema_for_type(inner, schemas)
-    }
-    if oapi_unwrap_generic(trimmed, "std.FieldPatch") is .Some(inner) {
-        return oapi_schema_for_type(inner, schemas)
-    }
-    if oapi_unwrap_generic(trimmed, "With") is .Some(inner) {
-        return oapi_schema_for_type(inner, schemas)
-    }
-    if oapi_unwrap_generic(trimmed, "Vec") is .Some(inner) {
+    if oapi_unwrap_any(trimmed, ["Vec", "std.Vec"]) is .Some(inner) {
         let obj = std.json.object()
-        obj.push("type", oapi_str("array"))
+        obj.push("type", ds_json_str("array"))
         obj.push("items", oapi_schema_for_type(inner, schemas))
         return std.json.ObjectBuilder.finish(move obj)
     }
-    if oapi_unwrap_generic(trimmed, "Map") is .Some(inner) {
+    if trimmed.starts_with("[") && trimmed.ends_with("]") && !trimmed.contains(";") && trimmed.len() >= 2u64 {
+        let inner = trimmed[1u64..(trimmed.len() - 1u64)].trim()
+        let obj = std.json.object()
+        obj.push("type", ds_json_str("array"))
+        obj.push("items", oapi_schema_for_type(inner, schemas))
+        return std.json.ObjectBuilder.finish(move obj)
+    }
+    if oapi_unwrap_any(trimmed, ["Map", "std.Map"]) is .Some(inner) {
         if oapi_split_map_args(inner) is .Some((_, val_ty)) {
             let obj = std.json.object()
-            obj.push("type", oapi_str("object"))
+            obj.push("type", ds_json_str("object"))
             obj.push("additionalProperties", oapi_schema_for_type(val_ty, schemas))
             return std.json.ObjectBuilder.finish(move obj)
         }
@@ -187,40 +202,39 @@ priv fn oapi_schema_for_type(type_name: str, schemas: Map<str, str>) -> std.json
         },
         "str" => {
             let obj = std.json.object()
-            obj.push("type", oapi_str("string"))
+            obj.push("type", ds_json_str("string"))
             std.json.ObjectBuilder.finish(move obj)
         },
         "bool" => {
             let obj = std.json.object()
-            obj.push("type", oapi_str("boolean"))
+            obj.push("type", ds_json_str("boolean"))
             std.json.ObjectBuilder.finish(move obj)
         },
         "u8" | "u16" | "u32" | "u64" => {
             let obj = std.json.object()
-            obj.push("type", oapi_str("integer"))
-            obj.push("minimum", oapi_num("0"))
+            obj.push("type", ds_json_str("integer"))
+            obj.push("minimum", ds_json_num("0"))
             std.json.ObjectBuilder.finish(move obj)
         },
         "i8" | "i16" | "i32" | "i64" => {
             let obj = std.json.object()
-            obj.push("type", oapi_str("integer"))
+            obj.push("type", ds_json_str("integer"))
             std.json.ObjectBuilder.finish(move obj)
         },
         "f16" | "f32" | "f64" => {
             let obj = std.json.object()
-            obj.push("type", oapi_str("number"))
+            obj.push("type", ds_json_str("number"))
             std.json.ObjectBuilder.finish(move obj)
         },
         _ => {
             match oapi_resolve_schema_name(trimmed, schemas) {
                 .Some(resolved) => {
                     let obj = std.json.object()
-                    obj.push("$$ref", oapi_str("#/components/schemas/${resolved}"))
+                    obj.push("$$ref", ds_json_str("#/components/schemas/${resolved}"))
                     std.json.ObjectBuilder.finish(move obj)
                 },
                 .None => {
                     let obj = std.json.object()
-                    obj.push("type", oapi_str("string"))
                     std.json.ObjectBuilder.finish(move obj)
                 },
             }
@@ -246,13 +260,13 @@ priv fn oapi_build_param(
     schema: std.json.Value,
 ) -> std.json.Value {
     let p = std.json.object()
-    p.push("name", oapi_str(name))
-    p.push("in", oapi_str(loc))
+    p.push("name", ds_json_str(name))
+    p.push("in", ds_json_str(loc))
     if required {
         p.push("required", std.json.Value.Bool { value: true })
     }
     if !desc.is_empty() {
-        p.push("description", oapi_str(desc))
+        p.push("description", ds_json_str(desc))
     }
     p.push("schema", schema)
     std.json.ObjectBuilder.finish(move p)
@@ -305,7 +319,7 @@ priv fn oapi_find_doc(docs: [OperationDoc], operation: str) -> Option<OperationD
 
 priv fn oapi_schema_response(desc: str, schema_name: str, schemas: Map<str, str>) -> std.json.Value {
     let r = std.json.object()
-    r.push("description", oapi_str(desc))
+    r.push("description", ds_json_str(desc))
     if !schema_name.is_empty() && schemas.contains(schema_name) {
         let ct = std.json.object()
         let media = std.json.object()
@@ -316,15 +330,25 @@ priv fn oapi_schema_response(desc: str, schema_name: str, schemas: Map<str, str>
     std.json.ObjectBuilder.finish(move r)
 }
 
-priv fn oapi_error_response(desc: str, schemas: Map<str, str>) -> std.json.Value {
-    let schema_name = if schemas.contains("ErrorResponse") {
+priv fn oapi_resolve_error_schema_name(cfg: OpenApiConfig, schemas: Map<str, str>) -> str {
+    if !cfg.error_schema.is_empty() {
+        if oapi_resolve_schema_name(cfg.error_schema, schemas) is .Some(resolved) {
+            return resolved
+        }
+    }
+    if schemas.contains("ErrorResponse") {
         "ErrorResponse"
+    } else if schemas.contains("ApiErrorBody") {
+        "ApiErrorBody"
     } else if schemas.contains("HttpErrorDetail") {
         "HttpErrorDetail"
     } else {
         ""
     }
-    oapi_schema_response(desc, schema_name, schemas)
+}
+
+priv fn oapi_error_response(desc: str, cfg: OpenApiConfig, schemas: Map<str, str>) -> std.json.Value {
+    oapi_schema_response(desc, oapi_resolve_error_schema_name(cfg, schemas), schemas)
 }
 
 priv fn oapi_validation_error_response(desc: str, schemas: Map<str, str>) -> std.json.Value {
@@ -352,22 +376,22 @@ priv fn oapi_build_operation(
         _ => ep.summary.clone(),
     }
     if !summary_text.is_empty() {
-        op.push("summary", oapi_str(summary_text))
+        op.push("summary", ds_json_str(summary_text))
     }
     if doc_override is .Some(d) && !d.description.is_empty() {
-        op.push("description", oapi_str(d.description))
+        op.push("description", ds_json_str(d.description))
     }
     if !ep.operation.is_empty() {
-        op.push("operationId", oapi_str(ep.operation))
+        op.push("operationId", ds_json_str(ep.operation))
     }
 
     let tag_items: Vec<std.json.Value> = []
     if doc_override is .Some(d) && !d.tags.is_empty() {
         for t in d.tags {
-            tag_items.push(oapi_str(t))
+            tag_items.push(ds_json_str(t))
         }
     } else if !cfg.default_tag.is_empty() {
-        tag_items.push(oapi_str(cfg.default_tag))
+        tag_items.push(ds_json_str(cfg.default_tag))
     }
     if !tag_items.is_empty() {
         op.push("tags", std.json.Value.List { items: tag_items.items })
@@ -376,10 +400,10 @@ priv fn oapi_build_operation(
     if doc_override is .Some(d) && d.deprecated {
         op.push("deprecated", std.json.Value.Bool { value: true })
         if !d.sunset.is_empty() {
-            op.push("x-sunset", oapi_str(d.sunset))
+            op.push("x-sunset", ds_json_str(d.sunset))
         }
         if !d.replacement.is_empty() {
-            op.push("x-successor-version", oapi_str(d.replacement))
+            op.push("x-successor-version", ds_json_str(d.replacement))
         }
     }
     let is_secured = match doc_override {
@@ -397,16 +421,21 @@ priv fn oapi_build_operation(
     let params_list: Vec<std.json.Value> = []
     let body_param: Option<http.ParamContract> = .None
     let form_params: Vec<http.ParamContract> = []
+    let has_raw_body = false
     for p in ep.params {
         if p.location is .Body {
             body_param = .Some(p.clone())
         } else if p.location is .Form {
             form_params.push(p.clone())
+        } else if p.location is .RawBody {
+            has_raw_body = true
         } else if oapi_param_in(p.location) is .Some(loc_str) {
             if p.location is .Query {
-                if schemas.get_view(p.type_name) is .Some(raw_schema) {
-                    if oapi_expand_query_struct(raw_schema, mut params_list) {
-                        continue
+                if oapi_resolve_schema_name(p.type_name, schemas) is .Some(q_name) {
+                    if schemas.get_view(q_name) is .Some(raw_schema) {
+                        if oapi_expand_query_struct(raw_schema, mut params_list) {
+                            continue
+                        }
                     }
                 }
             }
@@ -429,17 +458,17 @@ priv fn oapi_build_operation(
         op.push("requestBody", std.json.ObjectBuilder.finish(move rb))
     } else if !form_params.is_empty() {
         let form_schema: std.json.Value = if form_params.len() == 1u64
-            && schemas.contains(form_params[0u64].type_name.trim()) {
+            && oapi_resolve_schema_name(form_params[0u64].type_name, schemas).is_some() {
             oapi_schema_for_type(form_params[0u64].type_name, schemas)
         } else {
             let obj = std.json.object()
-            obj.push("type", oapi_str("object"))
+            obj.push("type", ds_json_str("object"))
             let props = std.json.object()
             let reqs: Vec<std.json.Value> = []
             for fp in form_params {
                 props.push(fp.wire_name, oapi_schema_for_type(fp.type_name, schemas))
                 if fp.required {
-                    reqs.push(oapi_str(fp.wire_name))
+                    reqs.push(ds_json_str(fp.wire_name))
                 }
             }
             obj.push("properties", std.json.ObjectBuilder.finish(move props))
@@ -456,12 +485,25 @@ priv fn oapi_build_operation(
         content.push("application/x-www-form-urlencoded", std.json.ObjectBuilder.finish(move media))
         rb.push("content", std.json.ObjectBuilder.finish(move content))
         op.push("requestBody", std.json.ObjectBuilder.finish(move rb))
+    } else if has_raw_body {
+        let bin_schema = std.json.object()
+        bin_schema.push("type", ds_json_str("string"))
+        bin_schema.push("format", ds_json_str("binary"))
+        let media = std.json.object()
+        media.push("schema", std.json.ObjectBuilder.finish(move bin_schema))
+        let content = std.json.object()
+        content.push("application/octet-stream", std.json.ObjectBuilder.finish(move media))
+        let rb = std.json.object()
+        rb.push("required", std.json.Value.Bool { value: true })
+        rb.push("content", std.json.ObjectBuilder.finish(move content))
+        op.push("requestBody", std.json.ObjectBuilder.finish(move rb))
     }
 
     let responses = std.json.object()
+    let emitted_statuses: Vec<str> = []
     let ok_status = "${ep.status}"
     let ok_resp = std.json.object()
-    ok_resp.push("description", oapi_str(oapi_status_reason(ep.status)))
+    ok_resp.push("description", ds_json_str(oapi_status_reason(ep.status)))
     let resp_ty = ep.response_type.trim()
     let is_sse = doc_override is .Some(d) && d.sse
     if is_sse {
@@ -484,13 +526,21 @@ priv fn oapi_build_operation(
         ok_resp.push("content", std.json.ObjectBuilder.finish(move content))
     }
     responses.push(ok_status, std.json.ObjectBuilder.finish(move ok_resp))
+    emitted_statuses.push(ok_status)
 
     if body_param is .Some(_) || !form_params.is_empty() {
-        responses.push("422", oapi_validation_error_response("Validation Error", schemas))
+        if !emitted_statuses.contains("422") {
+            responses.push("422", oapi_validation_error_response("Validation Error", schemas))
+            emitted_statuses.push("422")
+        }
     }
     if doc_override is .Some(d) {
         for err_doc in d.errors {
-            responses.push("${err_doc.status}", oapi_error_response(err_doc.description, schemas))
+            let st_key = "${err_doc.status}"
+            if !emitted_statuses.contains(st_key) {
+                responses.push(st_key, oapi_error_response(err_doc.description, cfg, schemas))
+                emitted_statuses.push(st_key)
+            }
         }
     }
 
@@ -506,22 +556,22 @@ pub fn generate_openapi(
     docs: [OperationDoc] = [],
 ) -> str {
     let root = std.json.object()
-    root.push("openapi", oapi_str("3.1.0"))
+    root.push("openapi", ds_json_str("3.1.0"))
 
     let info = std.json.object()
-    info.push("title", oapi_str(config.title))
-    info.push("version", oapi_str(config.version))
+    info.push("title", ds_json_str(config.title))
+    info.push("version", ds_json_str(config.version))
     let info_desc = if !config.description.is_empty() { config.description } else { contract.summary }
     if !info_desc.is_empty() {
-        info.push("description", oapi_str(info_desc))
+        info.push("description", ds_json_str(info_desc))
     }
     root.push("info", std.json.ObjectBuilder.finish(move info))
 
     if !config.server_url.is_empty() {
         let srv = std.json.object()
-        srv.push("url", oapi_str(config.server_url))
+        srv.push("url", ds_json_str(config.server_url))
         if !config.server_description.is_empty() {
-            srv.push("description", oapi_str(config.server_description))
+            srv.push("description", ds_json_str(config.server_description))
         }
         let srv_list: Vec<std.json.Value> = [std.json.ObjectBuilder.finish(move srv)]
         root.push("servers", std.json.Value.List { items: srv_list.items })
@@ -542,6 +592,22 @@ pub fn generate_openapi(
         Schema.register_schemas<ValidationError>(mut effective_schemas)
     }
 
+    let has_error_docs = for d in docs {
+        if !d.errors.is_empty() { break true }
+    } else {
+        false
+    }
+    if has_error_docs && oapi_resolve_error_schema_name(config, effective_schemas).is_empty() {
+        Schema.register_schemas<HttpErrorDetail>(mut effective_schemas)
+    }
+
+    let has_secured_doc = for d in docs {
+        if d.secured { break true }
+    } else {
+        false
+    }
+    let emit_bearer_scheme = config.bearer_auth || has_secured_doc
+
     let paths = std.json.object()
     let eps = contract.endpoints
     for i in 0u64..eps.len() {
@@ -553,11 +619,15 @@ pub fn generate_openapi(
         }
         if !seen_before {
             let path_item = std.json.object()
+            let seen_methods: Vec<str> = []
             for j in i..eps.len() {
                 let ep = eps[j]
                 if ep.path == p {
                     let m = oapi_method_lower(ep.method)
-                    path_item.push(m, oapi_build_operation(ep, config, effective_schemas, docs))
+                    if !seen_methods.contains(m) {
+                        path_item.push(m, oapi_build_operation(ep, config, effective_schemas, docs))
+                        seen_methods.push(m)
+                    }
                 }
             }
             paths.push(p, std.json.ObjectBuilder.finish(move path_item))
@@ -565,7 +635,7 @@ pub fn generate_openapi(
     }
     root.push("paths", std.json.ObjectBuilder.finish(move paths))
 
-    if !effective_schemas.is_empty() || config.bearer_auth {
+    if !effective_schemas.is_empty() || emit_bearer_scheme {
         let components = std.json.object()
         if !effective_schemas.is_empty() {
             let schemas_obj = std.json.object()
@@ -574,11 +644,11 @@ pub fn generate_openapi(
             }
             components.push("schemas", std.json.ObjectBuilder.finish(move schemas_obj))
         }
-        if config.bearer_auth {
+        if emit_bearer_scheme {
             let scheme = std.json.object()
-            scheme.push("type", oapi_str("http"))
-            scheme.push("scheme", oapi_str("bearer"))
-            scheme.push("bearerFormat", oapi_str("JWT"))
+            scheme.push("type", ds_json_str("http"))
+            scheme.push("scheme", ds_json_str("bearer"))
+            scheme.push("bearerFormat", ds_json_str("JWT"))
             let schemes = std.json.object()
             schemes.push("bearerAuth", std.json.ObjectBuilder.finish(move scheme))
             components.push("securitySchemes", std.json.ObjectBuilder.finish(move schemes))

@@ -11,12 +11,8 @@ pub struct DocsOptions {
     pub docs_url: str = "/docs"
     pub openapi_url: str = "/openapi.json"
     pub redirect_root: bool = true
-    /// Fetch CORS policy (`http.CorsConfig`). Defaults to permissive `["*"]`; set `.None` to disable.
-    pub cors: Option<http.CorsConfig> = .Some(http.CorsConfig {
-        allow_origins: ["*"],
-        allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-        allow_headers: "Content-Type, Authorization",
-    })
+    /// Fetch CORS policy (`http.CorsConfig`). Defaults to `.None` (disabled) so APIs do not inherit wildcard CORS implicitly.
+    pub cors: Option<http.CorsConfig> = .None
     /// Emits `ETag` / `Cache-Control` and handles `If-None-Match` (`304 Not Modified`) for `openapi_url`.
     pub etag: bool = true
     pub scalar: ScalarConfig = ScalarConfig {}
@@ -42,8 +38,12 @@ pub layer DocsApp(openapi_json: str, options: DocsOptions): http.App needs { htt
         if options.redirect_root {
             b.add(.Get, "/", DOCS_ROUTE_ROOT)?
         }
-        b.add(.Get, options.docs_url, DOCS_ROUTE_UI)?
-        b.add(.Get, options.openapi_url, DOCS_ROUTE_SPEC)?
+        if !options.docs_url.is_empty() {
+            b.add(.Get, options.docs_url, DOCS_ROUTE_UI)?
+        }
+        if !options.openapi_url.is_empty() {
+            b.add(.Get, options.openapi_url, DOCS_ROUTE_SPEC)?
+        }
     }
 
     fn handle(mut req: http.Request) -> http.Response {

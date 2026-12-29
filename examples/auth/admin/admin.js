@@ -777,7 +777,12 @@
           if (res.status === 409) {
             apiErrs.email = "A user with this email already exists.";
             msg = "";
-          } else if (res.data && res.data.code === "WEAK_PASSWORD") {
+          } else if (
+            (res.data && res.data.code === "WEAK_PASSWORD") ||
+            (res.data &&
+              res.data.code === "VALIDATION_ERROR" &&
+              msg.toLowerCase().indexOf("password") >= 0)
+          ) {
             apiErrs.password1 = msg;
             msg = "";
           } else if (
@@ -909,11 +914,11 @@
       ? otps
           .map(function (otp) {
             var badge =
-              otp.status === "active"
+              otp.status === "Active"
                 ? '<span class="badge badge-success">Active</span>'
-                : otp.status === "used"
+                : otp.status === "Used"
                   ? '<span class="badge badge-muted">Used</span>'
-                  : otp.status === "locked"
+                  : otp.status === "Locked"
                     ? '<span class="badge badge-danger">Locked</span>'
                     : '<span class="badge badge-muted">Expired</span>';
             return (
@@ -1105,23 +1110,35 @@
           renderUserDetail(userId, nextOverrides, localErrs);
           return;
         }
-        if (isSelf && (!isActive || !isStaff || !isSuper)) {
+        var isActorStaff = Boolean(
+          state.currentUser && state.currentUser.is_staff,
+        );
+        var isActorSuper = Boolean(
+          state.currentUser && state.currentUser.is_superuser,
+        );
+        if (
+          isSelf &&
+          (!isActive || (isActorStaff && !isStaff) || (isActorSuper && !isSuper))
+        ) {
           addFlash("error", "You cannot remove your own admin access.");
           renderUserDetail(userId, null, null);
           return;
+        }
+        var patchPayload = {
+          name: name,
+          birth_date: birthDate ? birthDate : null,
+          is_active: isActive,
+          is_staff: isStaff,
+        };
+        if (isActorSuper || isSuper !== Boolean(target.is_superuser)) {
+          patchPayload.is_superuser = isSuper;
         }
         var res = await apiFetch(
           "/api/v1/admin/users/" + encodeURIComponent(userId),
           {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name: name,
-              birth_date: birthDate ? birthDate : null,
-              is_active: isActive,
-              is_staff: isStaff,
-              is_superuser: isSuper,
-            }),
+            body: JSON.stringify(patchPayload),
           },
         );
         if (!res.ok) {

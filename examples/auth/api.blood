@@ -6,7 +6,7 @@ pub const OTP_TTL_S: i64 = 900i64
 pub const OTP_MAX_ATTEMPTS: i64 = 5i64
 
 /// Runtime configuration service for JWT, password hashing, and dummy timing mitigation.
-pub service AuthRuntime {
+pub shareable service AuthRuntime {
     fn jwt_cfg() -> JwtConfig
     fn pw_cfg() -> PasswordConfig
     fn dummy_hash() -> str
@@ -117,17 +117,34 @@ priv fn principal_from_user(u: UserRecord) -> heme.Principal {
     heme.Principal { id: u.id.clone(), roles: move roles }
 }
 
-priv fn resolve_authenticated_user(authorization: str) -> UserRecord
-    needs { AuthRuntime, AuthStore, std.sys.Clock, heme.CurrentPrincipal, CurrentAuthUser } fails { http.Answered } {
+priv fn resolve_authenticated_user() -> UserRecord
+    needs { AuthStore, heme.CurrentPrincipal, CurrentAuthUser } fails { http.Answered } {
     if heme.CurrentPrincipal.get() is .Some(p) {
         if CurrentAuthUser.get() is .Some(u) {
             if u.id == p.id {
                 return u
             }
         }
+        let user = require_user_by_id(p.id)?
+        if !user.is_active {
+            fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
+        }
+        return user
     }
-    let token = extract_bearer_or_401(authorization)?
-    authenticate_bearer(token)?
+    fail_api<UserRecord>(401u16, "UNAUTHORIZED", "Authentication credentials were not provided.")?
+}
+
+/// Clears request-scoped [[CurrentAuthUser]] when exiting request handling so completed jobs
+/// never retain user records in `CurrentAuthUserMemory`.
+pub layer AuthSessionContextApp: http.App needs { http.App, CurrentAuthUser } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        defer CurrentAuthUser.set(.None)
+        http.App.handle(mut req)
+    }
 }
 
 /// Enforces Bearer JWT authentication on protected routes, populates `heme.CurrentPrincipal` +
@@ -222,8 +239,11 @@ priv fn rotate_refresh_token(refresh_token: str) -> TokenPairOut
     if !user.is_active {
         fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
     }
-    let _ = try { AuthStore.revoke_refresh_token(claims.jti, now)? } catch {
+    let revoked = try { AuthStore.revoke_refresh_token(claims.jti, now)? } catch {
         _ => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to revoke refresh token.")?,
+    }
+    if !revoked {
+        fail_api<()>(401u16, "INVALID_TOKEN", "Refresh token revoked or expired.")?
     }
     let pair = issue_and_persist_tokens(user)?
     TokenPairOut { access: pair.access, refresh: pair.refresh }
@@ -234,22 +254,6 @@ priv fn check_password_strength(pw: str) fails { http.Answered } {
         SecurityError.WeakPassword { message } => fail_api<()>(422u16, "VALIDATION_ERROR", message)?,
         _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Password validation failed.")?,
     }
-}
-
-priv fn extract_bearer_or_401(header: str) -> str fails { http.Answered } {
-    let trimmed = header.trim()
-    if trimmed.len() <= 7u64 {
-        fail_api<()>(401u16, "UNAUTHORIZED", "Missing Bearer token.")?
-    }
-    let prefix = trimmed[0u64..7u64]
-    if !prefix.eq_ignore_ascii_case("Bearer ") {
-        fail_api<()>(401u16, "INVALID_TOKEN", "Authorization header must use Bearer <token>.")?
-    }
-    let tok = trimmed[7u64..].trim()
-    if tok.is_empty() {
-        fail_api<()>(401u16, "INVALID_TOKEN", "Authorization token is empty.")?
-    }
-    tok
 }
 
 priv fn fail_store<T>(err: StoreError, internal_msg: str) -> T fails { http.Answered } {
@@ -265,6 +269,15 @@ priv fn require_user_by_id(user_id: str) -> UserRecord
     try { AuthStore.get_user_by_id(user_id)? } catch {
         err => fail_store<UserRecord>(err, "Failed to load user.")?,
     }
+}
+
+priv fn require_manageable_target(actor: UserRecord, target_id: str) -> UserRecord
+    needs { AuthStore } fails { http.Answered } {
+    let target = require_user_by_id(target_id)?
+    if !actor.is_superuser && target.is_superuser {
+        fail_api<()>(403u16, "FORBIDDEN", "Superuser privileges required to manage superuser accounts.")?
+    }
+    target
 }
 
 priv fn is_refresh_active_or_500(jti: str, now: i64) -> bool
@@ -369,14 +382,12 @@ pub service AuthApi {
 
     /// Get authenticated user profile
     @http.get(path: "/api/v1/auth/me")
-    @http.headers(authorization: "Authorization")
-    fn me(authorization: str) -> UserOut fails { http.Answered }
+    fn me() -> UserOut fails { http.Answered }
 
     /// Partially update authenticated user profile
     @http.patch(path: "/api/v1/auth/me")
-    @http.headers(authorization: "Authorization")
     @http.body(input)
-    fn update_me(authorization: str, input: UpdateMeIn) -> UserOut fails { http.Answered }
+    fn update_me(input: UpdateMeIn) -> UserOut fails { http.Answered }
 
     /// List users (admin)
     @http.get(path: "/api/v1/admin/users")
@@ -393,13 +404,8 @@ pub service AuthApi {
 
     /// Update user profile and permissions (admin)
     @http.patch(path: "/api/v1/admin/users/{user_id}")
-    @http.headers(authorization: "Authorization")
     @http.body(input)
-    fn admin_update_user(
-        authorization: str,
-        user_id: str,
-        input: AdminUpdateUserIn,
-    ) -> AdminUserOut fails { http.Answered }
+    fn admin_update_user(user_id: str, input: AdminUpdateUserIn) -> AdminUserOut fails { http.Answered }
 
     /// Reset user password (admin)
     @http.post(path: "/api/v1/admin/users/{user_id}/reset-password")
@@ -412,8 +418,7 @@ pub service AuthApi {
 
     /// Delete a user (admin)
     @http.delete(path: "/api/v1/admin/users/{user_id}", status: 204)
-    @http.headers(authorization: "Authorization")
-    fn admin_delete_user(authorization: str, user_id: str) -> () fails { http.Answered }
+    fn admin_delete_user(user_id: str) -> () fails { http.Answered }
 }
 
 pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.sys.Clock, std.sys.Random, heme.CurrentPrincipal, CurrentAuthUser } {
@@ -437,6 +442,16 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         heme.validate_or_422(input)?
         let claims = try { verify_any_token(AuthRuntime.jwt_cfg(), input.token)? } catch {
             _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired token.")?,
+        }
+        if claims.token_type != "access" && claims.token_type != "refresh" {
+            fail_api<()>(401u16, "INVALID_TOKEN", "Unsupported token type.")?
+        }
+        let user = try { AuthStore.get_user_by_id(claims.user_id)? } catch {
+            StoreError.NotFound => fail_api<UserRecord>(401u16, "INVALID_TOKEN", "User not found or inactive.")?,
+            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to verify token.")?,
+        }
+        if !user.is_active {
+            fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
         }
         if claims.token_type == "refresh" {
             let active = is_refresh_active_or_500(claims.jti, now_unix_s())?
@@ -518,6 +533,9 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             StoreError.NotFound => fail_api<UserRecord>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?,
             _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to reset password.")?,
         }
+        if !user.is_active {
+            fail_api<()>(401u16, "USER_INACTIVE", "User account is inactive.")?
+        }
         let now = now_unix_s()
         let otp_rec = try { AuthStore.get_latest_active_otp(user.id, now)? } catch {
             StoreError.NotFound => fail_api<OtpRecord>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?,
@@ -530,14 +548,17 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             SecurityError.CryptoFailed { .. } | SecurityError.WeakPassword { .. } | SecurityError.InvalidToken => false,
         }
         if !matched {
-            try { AuthStore.increment_otp_attempts(otp_rec.id)? } catch {
-                _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to record OTP attempt.")?,
+            let _ = try { AuthStore.increment_otp_attempts(otp_rec.id, OTP_MAX_ATTEMPTS)? } catch {
+                _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to record OTP attempt.")?,
             }
             fail_api<()>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?
         }
         let new_hash = hash_secret_or_500(input.new_password, "Failed to hash password.")?
-        try { AuthStore.mark_otp_used(otp_rec.id, now)? } catch {
-            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to consume OTP.")?,
+        let consumed = try { AuthStore.mark_otp_used(otp_rec.id, now, OTP_MAX_ATTEMPTS)? } catch {
+            _ => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to consume OTP.")?,
+        }
+        if !consumed {
+            fail_api<()>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?
         }
         try { AuthStore.update_password(user.id, new_hash, now)? } catch {
             _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to update password.")?,
@@ -561,14 +582,14 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         MessageOut { detail: "Logged out." }
     }
 
-    fn me(authorization: str) -> UserOut fails { http.Answered } {
-        let user = resolve_authenticated_user(authorization)?
+    fn me() -> UserOut fails { http.Answered } {
+        let user = resolve_authenticated_user()?
         to_user_out(user)
     }
 
-    fn update_me(authorization: str, input: UpdateMeIn) -> UserOut fails { http.Answered } {
+    fn update_me(input: UpdateMeIn) -> UserOut fails { http.Answered } {
         heme.validate_or_422(input)?
-        let user = resolve_authenticated_user(authorization)?
+        let user = resolve_authenticated_user()?
         let next_birth = normalize_birth_patch(input.birth_date)
         let next_name: Option<str> = match input.name {
             .Some(n) => .Some(n.trim()),
@@ -630,13 +651,14 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         }
         let otps: Vec<AdminOtpOut> = []
         for otp in raw_otps {
-            let status: str = match otp.used_at {
-                .Some(_) => {
-                    if otp.attempts >= OTP_MAX_ATTEMPTS { "locked" } else { "used" }
-                },
-                .None => {
-                    if otp.expires_at <= now { "expired" } else { "active" }
-                },
+            let status: OtpStatus = if otp.attempts >= OTP_MAX_ATTEMPTS {
+                .Locked
+            } else if otp.used_at is .Some(_) {
+                .Used
+            } else if otp.expires_at <= now {
+                .Expired
+            } else {
+                .Active
             }
             otps.push(AdminOtpOut {
                 id: otp.id.clone(),
@@ -650,17 +672,17 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         AdminUserActivityOut { tokens, otps }
     }
 
-    fn admin_update_user(
-        authorization: str,
-        user_id: str,
-        input: AdminUpdateUserIn,
-    ) -> AdminUserOut fails { http.Answered } {
+    fn admin_update_user(user_id: str, input: AdminUpdateUserIn) -> AdminUserOut fails { http.Answered } {
         heme.validate_or_422(input)?
-        let actor = resolve_authenticated_user(authorization)?
+        let actor = resolve_authenticated_user()?
+        if !actor.is_superuser && input.is_superuser == .Some(true) {
+            fail_api<()>(403u16, "FORBIDDEN", "Superuser privileges required to grant superuser status.")?
+        }
+        let _ = require_manageable_target(actor, user_id)?
         if user_id == actor.id {
             if input.is_active == .Some(false)
-                || input.is_staff == .Some(false)
-                || input.is_superuser == .Some(false) {
+                || (actor.is_staff && input.is_staff == .Some(false))
+                || (actor.is_superuser && input.is_superuser == .Some(false)) {
                 fail_api<()>(400u16, "SELF_MODIFICATION_NOT_ALLOWED", "Cannot remove your own admin access.")?
             }
         }
@@ -690,7 +712,8 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     fn admin_reset_password(user_id: str, input: AdminResetPasswordIn) -> MessageOut fails { http.Answered } {
         heme.validate_or_422(input)?
         check_password_strength(input.new_password)?
-        let _ = require_user_by_id(user_id)?
+        let actor = resolve_authenticated_user()?
+        let _ = require_manageable_target(actor, user_id)?
         let new_hash = hash_secret_or_500(input.new_password, "Failed to hash password.")?
         let now = now_unix_s()
         try { AuthStore.update_password(user_id, new_hash, now)? } catch {
@@ -703,16 +726,18 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     }
 
     fn admin_revoke_sessions(user_id: str) -> RevokeSessionsOut fails { http.Answered } {
-        let _ = require_user_by_id(user_id)?
+        let actor = resolve_authenticated_user()?
+        let _ = require_manageable_target(actor, user_id)?
         let count = revoke_all_tokens_or_500(user_id, now_unix_s())?
         RevokeSessionsOut { revoked_count: count, detail: "Sessions revoked." }
     }
 
-    fn admin_delete_user(authorization: str, user_id: str) -> () fails { http.Answered } {
-        let actor = resolve_authenticated_user(authorization)?
+    fn admin_delete_user(user_id: str) -> () fails { http.Answered } {
+        let actor = resolve_authenticated_user()?
         if user_id == actor.id {
             fail_api<()>(400u16, "SELF_DELETE_NOT_ALLOWED", "Administrators cannot delete their own account.")?
         }
+        let _ = require_manageable_target(actor, user_id)?
         try { AuthStore.delete_user(user_id)? } catch {
             err => fail_store<()>(err, "Failed to delete user.")?,
         }
@@ -731,6 +756,7 @@ pub fn auth_openapi_json() -> str {
     reg.add<AdminUserOut>()
     reg.add<AdminUserListOut>()
     reg.add<AdminTokenOut>()
+    reg.add<OtpStatus>()
     reg.add<AdminOtpOut>()
     reg.add<AdminUserActivityOut>()
     reg.add<RevokeSessionsOut>()
@@ -753,29 +779,135 @@ pub fn auth_openapi_json() -> str {
         server_url: "/",
         server_description: "Current server",
         bearer_auth: true,
+        error_schema: "ApiErrorBody",
     }
 
     let op_docs: Vec<heme.OperationDoc> = [
         heme.OperationDoc { operation: "health", tags: ["System"] },
         heme.OperationDoc { operation: "ping", tags: ["System"] },
-        heme.OperationDoc { operation: "token_pair", tags: ["Token"] },
-        heme.OperationDoc { operation: "token_refresh", tags: ["Token"] },
-        heme.OperationDoc { operation: "token_verify", tags: ["Token"] },
-        heme.OperationDoc { operation: "register", tags: ["Auth"] },
-        heme.OperationDoc { operation: "login", tags: ["Auth"] },
+        heme.OperationDoc {
+            operation: "token_pair",
+            tags: ["Token"],
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Invalid credentials or inactive account" }],
+        },
+        heme.OperationDoc {
+            operation: "token_refresh",
+            tags: ["Token"],
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Invalid, expired, or revoked refresh token" }],
+        },
+        heme.OperationDoc {
+            operation: "token_verify",
+            tags: ["Token"],
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Invalid, expired, or revoked token" }],
+        },
+        heme.OperationDoc {
+            operation: "register",
+            tags: ["Auth"],
+            errors: [heme.ApiErrorDoc { status: 409u16, description: "Email is already registered" }],
+        },
+        heme.OperationDoc {
+            operation: "login",
+            tags: ["Auth"],
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Invalid credentials or inactive account" }],
+        },
         heme.OperationDoc { operation: "forgot_password", tags: ["Auth"] },
-        heme.OperationDoc { operation: "reset_password", tags: ["Auth"] },
-        heme.OperationDoc { operation: "refresh", tags: ["Auth"] },
+        heme.OperationDoc {
+            operation: "reset_password",
+            tags: ["Auth"],
+            errors: [
+                heme.ApiErrorDoc { status: 400u16, description: "Invalid, expired, or locked OTP" },
+                heme.ApiErrorDoc { status: 401u16, description: "User account is inactive" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "refresh",
+            tags: ["Auth"],
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Invalid, expired, or revoked refresh token" }],
+        },
         heme.OperationDoc { operation: "logout", tags: ["Auth"] },
-        heme.OperationDoc { operation: "me", tags: ["Auth"], secured: true },
-        heme.OperationDoc { operation: "update_me", tags: ["Auth"], secured: true },
-        heme.OperationDoc { operation: "admin_list_users", tags: ["Admin - Users"], secured: true },
-        heme.OperationDoc { operation: "admin_get_user", tags: ["Admin - Users"], secured: true },
-        heme.OperationDoc { operation: "admin_user_activity", tags: ["Admin - Users"], secured: true },
-        heme.OperationDoc { operation: "admin_update_user", tags: ["Admin - Users"], secured: true },
-        heme.OperationDoc { operation: "admin_reset_password", tags: ["Admin - Users"], secured: true },
-        heme.OperationDoc { operation: "admin_revoke_sessions", tags: ["Admin - Users"], secured: true },
-        heme.OperationDoc { operation: "admin_delete_user", tags: ["Admin - Users"], secured: true },
+        heme.OperationDoc {
+            operation: "me",
+            tags: ["Auth"],
+            secured: true,
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Authentication required" }],
+        },
+        heme.OperationDoc {
+            operation: "update_me",
+            tags: ["Auth"],
+            secured: true,
+            errors: [heme.ApiErrorDoc { status: 401u16, description: "Authentication required" }],
+        },
+        heme.OperationDoc {
+            operation: "admin_list_users",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Administrator privileges required" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "admin_get_user",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Administrator privileges required" },
+                heme.ApiErrorDoc { status: 404u16, description: "User not found" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "admin_user_activity",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Administrator privileges required" },
+                heme.ApiErrorDoc { status: 404u16, description: "User not found" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "admin_update_user",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 400u16, description: "Self-demotion not allowed" },
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Insufficient privileges" },
+                heme.ApiErrorDoc { status: 404u16, description: "User not found" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "admin_reset_password",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Insufficient privileges" },
+                heme.ApiErrorDoc { status: 404u16, description: "User not found" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "admin_revoke_sessions",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Insufficient privileges" },
+                heme.ApiErrorDoc { status: 404u16, description: "User not found" },
+            ],
+        },
+        heme.OperationDoc {
+            operation: "admin_delete_user",
+            tags: ["Admin - Users"],
+            secured: true,
+            errors: [
+                heme.ApiErrorDoc { status: 400u16, description: "Self-deletion not allowed" },
+                heme.ApiErrorDoc { status: 401u16, description: "Authentication required" },
+                heme.ApiErrorDoc { status: 403u16, description: "Insufficient privileges" },
+                heme.ApiErrorDoc { status: 404u16, description: "User not found" },
+            ],
+        },
     ]
 
     heme.generate_openapi(AuthApi.Http.contract(), cfg, reg, op_docs)

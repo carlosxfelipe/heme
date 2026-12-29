@@ -94,3 +94,17 @@ test "scalar_response omits external fonts/proxy from CSP by default and appends
     assert opted_csp.contains("font-src 'self' data: https://fonts.scalar.com;")
     assert opted_csp.contains("connect-src 'self' https://proxy.scalar.com https://api.example.com;")
 }
+
+test "scalar escapes UTF-8 cleanly and blocks CSP injection via script_url or proxy_url" {
+    assert escape_html("Olá <\"Heme\" & 'Café'>") == "Olá &lt;&#34;Heme&#34; &amp; &#39;Café&#39;&gt;"
+    let csp = scalar_csp_for(ScalarConfig {
+        script_url: "https://evil.com;script-src 'unsafe-eval'\r\nX-Injected: 1",
+        proxy_url: "https://proxy.evil;base-uri https://attacker.example",
+        show_developer_tools: .Localhost,
+    })
+    assert !csp.contains("evil.com")
+    assert !csp.contains("attacker.example")
+    assert !csp.contains("\r") && !csp.contains("\n")
+    let html = scalar_render_html(ScalarConfig { show_developer_tools: .Localhost })
+    assert html.contains("&#34;showDeveloperTools&#34;:&#34;localhost&#34;")
+}

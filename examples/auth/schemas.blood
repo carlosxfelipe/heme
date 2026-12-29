@@ -96,6 +96,14 @@ pub struct AdminTokenOut {
     pub is_expired: bool
 }
 
+@derive(Copy, Eq, Hash, Show, std.Json, heme.Schema)
+pub enum OtpStatus {
+    Active,
+    Used,
+    Expired,
+    Locked,
+}
+
 @derive(std.Json, Eq, Show, heme.Schema)
 pub struct AdminOtpOut {
     pub id: str
@@ -103,7 +111,7 @@ pub struct AdminOtpOut {
     pub expires_at: i64
     pub attempts: i64
     pub max_attempts: i64
-    pub status: str
+    pub status: OtpStatus
 }
 
 @derive(std.Json, Eq, Show, heme.Schema)
@@ -204,7 +212,7 @@ pub struct VerifyTokenIn {
 @heme.Validate(check: check_update_me_birth_date)
 pub struct UpdateMeIn {
     @heme.Schema(min_len: 2, max_len: 150)
-    @heme.Validate(min_len: 2, max_len: 150)
+    @heme.Validate(non_empty: true, min_len: 2, max_len: 150)
     pub name: Option<str> = .None
     @heme.Schema(example: "1996-05-14", date: true)
     @heme.Validate(date: true)
@@ -217,6 +225,7 @@ pub struct AdminListQuery {
     pub is_active: Option<bool> = .None
     pub is_staff: Option<bool> = .None
     pub is_superuser: Option<bool> = .None
+    @heme.Schema(min: 1, max: 100)
     pub limit: u64 = 20u64
     pub offset: u64 = 0u64
 }
@@ -225,7 +234,7 @@ pub struct AdminListQuery {
 @heme.Validate(check: check_admin_update_birth_date)
 pub struct AdminUpdateUserIn {
     @heme.Schema(min_len: 2, max_len: 150)
-    @heme.Validate(min_len: 2, max_len: 150)
+    @heme.Validate(non_empty: true, min_len: 2, max_len: 150)
     pub name: Option<str> = .None
     @heme.Schema(example: "1996-05-14", date: true)
     @heme.Validate(date: true)
@@ -253,6 +262,13 @@ priv fn check_birth_date_range(raw: str, mut v: heme.Validator) {
     let trimmed = raw.trim()
     if trimmed.is_empty() || trimmed.len() != 10u64 {
         return
+    }
+    // Guard against multi-byte UTF-8 input before indexing byte slice `0..4`.
+    for i in 0u64..4u64 {
+        let b = trimmed.byte(i)
+        if b < '0' || b > '9' {
+            return
+        }
     }
     let year_opt: Option<u64> = try { std.num.parse_u64(trimmed[0u64..4u64])? }
     if year_opt is .Some(year) {

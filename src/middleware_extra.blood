@@ -118,6 +118,10 @@ pub layer ErrorHandlerApp(config: ErrorHandlerConfig): http.App needs { http.App
         if !is_json || body_empty {
             let detail = match resp.body {
                 .Text(t) if !t.trim().is_empty() => t.trim(),
+                .Bytes(b) if !b.is_empty() => {
+                    let s = std.text.from_utf8_lossy(b.view_of()).trim()
+                    if s.is_empty() { status_reason_5xx(resp.status) } else { s }
+                },
                 _ => status_reason_5xx(resp.status),
             }
             let normalized = HttpException {
@@ -309,7 +313,9 @@ priv fn accepts_gzip(accept_encoding: str) -> bool {
             let param = std.text.lower(segs[i].trim())
             if param.starts_with("q=") {
                 let q = param[2u64..].trim()
-                if q == "0" || q == "0.0" || q == "0.00" || q == "0.000" {
+                if (try std.num.parse_f64(q)) is .Ok(qv) && qv <= 0.0f64 {
+                    allowed = false
+                } else if q == "0" || q == "0.0" || q == "0.00" || q == "0.000" {
                     allowed = false
                 }
             }
@@ -389,16 +395,31 @@ pub layer CompressApp(config: CompressConfig): http.App needs { http.App } {
         if !resp.content_type.is_empty() && is_precompressed_content_type(resp.content_type) {
             return resp
         }
-        let raw_bytes: Vec<u8> = match resp.body {
-            .Text(t) => std.bytes.of_str(t),
-            .Bytes(b) => b.clone(),
-            .Empty | .SizedEmpty(_) => return resp,
-        }
-        if raw_bytes.len() < config.min_bytes {
+        if resp.header("Cache-Control") is .Some(cc) && std.text.lower(cc).contains("no-transform") {
             return resp
         }
-        let compressed = std.compress.gzip.compress_level(raw_bytes.view_of(), config.level)
-        if compressed.len() >= raw_bytes.len() {
+        let comp_res: Option<(u64, Vec<u8>)> = match resp.body {
+            .Text(t) => {
+                let raw = std.bytes.of_str(t)
+                if raw.len() < config.min_bytes {
+                    .None
+                } else {
+                    .Some((raw.len(), std.compress.gzip.compress_level(raw.view_of(), config.level)))
+                }
+            },
+            .Bytes(b) => {
+                if b.len() < config.min_bytes {
+                    .None
+                } else {
+                    .Some((b.len(), std.compress.gzip.compress_level(b.view_of(), config.level)))
+                }
+            },
+            .Empty | .SizedEmpty(_) => .None,
+        }
+        let .Some((orig_len, compressed)) = comp_res else {
+            return resp
+        }
+        if compressed.len() >= orig_len {
             return resp
         }
         let comp_len = compressed.len()
@@ -439,11 +460,7 @@ priv fn csrf_is_bearer_without_cookie(req: http.Request) -> bool {
     if req.header("Cookie") is .Some(c) && !c.trim().is_empty() {
         return false
     }
-    let .Some(auth) = req.header("Authorization") else {
-        return false
-    }
-    let low = std.text.lower(auth.trim())
-    low.starts_with("bearer ") && low.len() > 7u64
+    req.bearer().is_some()
 }
 
 priv fn csrf_origin_authority(raw_origin: str) -> Option<str> {
@@ -587,13 +604,19 @@ pub fn verify_hmac_sha256_hex(secret: str, payload: [u8], signature_hex: str) ->
 }
 
 /// Configuration for [[HmacAuthApp]].
-@derive(Eq, Show)
+@derive(Eq)
 pub struct HmacAuthConfig {
     pub header_name: str = "X-Signature-256"
     pub signature_prefix: str = "sha256="
     pub secret: str
     pub max_body_bytes: u64 = 32_768u64
     pub public_paths: Vec<str> = []
+}
+
+impl Show for HmacAuthConfig {
+    fn show(c: Self, mut s: str) {
+        s.push("HmacAuthConfig { header_name: \"${c.header_name}\", signature_prefix: \"${c.signature_prefix}\", secret: \"<redacted>\", max_body_bytes: ${c.max_body_bytes} }")
+    }
 }
 
 /// Middleware layer verifying HMAC-SHA256 webhook signatures in constant time
@@ -606,7 +629,7 @@ pub layer HmacAuthApp(config: HmacAuthConfig): http.App needs { http.App } {
     fn handle(mut req: http.Request) -> http.Response {
         if !config.public_paths.is_empty() {
             let path = req_path_str(req)
-            if path_matches_patterns(path, config.public_paths.view_of()) {
+            if path_matches_patterns(path, config.public_paths) {
                 return http.App.handle(mut req)
             }
         }
@@ -623,18 +646,18 @@ pub layer HmacAuthApp(config: HmacAuthConfig): http.App needs { http.App } {
                 detail: "Missing webhook signature header",
             }.to_response()
         }
-        let trimmed = raw_sig.trim()
+        let trimmed_low = std.text.lower(raw_sig.trim())
         let sig: str = if !config.signature_prefix.is_empty() {
             let p_low = std.text.lower(config.signature_prefix)
-            if !std.text.lower(trimmed).starts_with(p_low) {
+            if !trimmed_low.starts_with(p_low) {
                 return HttpException {
                     status: 401u16,
                     detail: "Invalid webhook signature prefix",
                 }.to_response()
             }
-            trimmed[config.signature_prefix.len()..].clone()
+            trimmed_low[p_low.len()..].clone()
         } else {
-            trimmed.clone()
+            trimmed_low
         }
         if !verify_hmac_sha256_hex(config.secret, body, sig) {
             return HttpException {
@@ -707,6 +730,7 @@ pub fn cache_control_header(policy: CachePolicy) -> str {
 }
 
 /// Configuration for [[CacheControlApp]].
+@derive(Eq, Show)
 pub struct CacheControlConfig {
     pub policy: CachePolicy = CachePolicy {}
     pub path_prefix: str = ""

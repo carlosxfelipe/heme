@@ -26,9 +26,36 @@ impl http.Status for HttpException {
     fn status(err: Self) -> u16 { err.status }
 }
 
+/// Sanitizes an HTTP header name by removing whitespace, `:`, and control characters.
+priv fn sanitize_header_name(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if b > 0x20u8 && b != 0x7Fu8 && b != ':' {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Sanitizes an HTTP header value by stripping `\r`, `\n`, `\0`, and ASCII control characters (except `\t`).
+priv fn sanitize_header_value(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw.byte(i)
+        if (b >= 0x20u8 && b != 0x7Fu8) || b == '\t' {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
 /// Appends a response header to `err`, returning the updated [[HttpException]].
 pub fn HttpException.with_header(move err: HttpException, name: str, value: str) -> HttpException {
-    err.headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    let clean_name = sanitize_header_name(name)
+    if !clean_name.is_empty() {
+        err.headers.push(HttpHeader { name: clean_name, value: sanitize_header_value(value) })
+    }
     err
 }
 
@@ -36,12 +63,15 @@ pub fn HttpException.with_header(move err: HttpException, name: str, value: str)
 pub fn HttpException.to_response(move err: HttpException) -> http.Response {
     let resp = http.Response.json(err.status, HttpErrorDetail { detail: err.detail })
     for h in move err.headers {
-        resp = resp.with_added_header(h.name, h.value)
+        let clean_name = sanitize_header_name(h.name)
+        if !clean_name.is_empty() {
+            resp = resp.with_added_header(clean_name, sanitize_header_value(h.value))
+        }
     }
     resp
 }
 
 /// Short-circuits a route handler with `err` as an `http.Answered` response.
-pub fn HttpException.raise<T>(move err: HttpException) -> T fails { http.Answered } {
+pub fn HttpException.raise<T: ?Discard>(move err: HttpException) -> T fails { http.Answered } {
     fail http.Answered { answer: err.to_response() }
 }

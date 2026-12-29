@@ -9,13 +9,6 @@ pub enum Priority {
     High,
 }
 
-/// Standard JSON error payload documented in OpenAPI.
-@derive(std.Json, Eq, Show, heme.Schema)
-pub struct ErrorResponse {
-    pub error: str
-    pub status: u16
-}
-
 /// A single todo item.
 @derive(std.Json, Eq, Show, heme.Schema)
 pub struct Todo {
@@ -69,7 +62,7 @@ pub struct UpdateTodo {
 pub struct PatchTodo {
     /// Updated task title
     @heme.Schema(min_len: 3, max_len: 120)
-    @heme.Validate(min_len: 3, max_len: 120, msg: "min_len:Title must be at least 3 characters")
+    @heme.Validate(non_empty: true, min_len: 3, max_len: 120, msg: "non_empty:Title is required|min_len:Title must be at least 3 characters")
     pub title: Option<str> = .None
     /// Updated task priority
     pub priority: Option<Priority> = .None
@@ -78,17 +71,15 @@ pub struct PatchTodo {
 }
 
 /// Domain errors mapped to HTTP status codes via `http.Status`.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum TodoError {
     NotFound { id: u64 },
-    Validation { message: str },
 }
 
 impl http.Status for TodoError {
     fn status(e: Self) -> u16 {
         match e {
             .NotFound { .. } => 404u16,
-            .Validation { .. } => 422u16,
         }
     }
 }
@@ -142,10 +133,18 @@ priv fn seed_store() -> TodoStoreData {
     }
 }
 
+priv fn new_todos_box() -> std.sync.Shared<std.sync.Mutex<TodoStoreData>> {
+    std.sync.Shared.new_mutex<TodoStoreData>(seed_store())
+}
+
+priv fn release_todos_box(move b: std.sync.Shared<std.sync.Mutex<TodoStoreData>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
 /// Thread-safe in-memory implementation of [[TodosApi]].
 pub layer TodosInMemory: TodosApi {
-    let store: std.sync.Shared<std.sync.Mutex<TodoStoreData>> =
-        std.sync.Shared.new_mutex<TodoStoreData>(seed_store())
+    let store: std.sync.Shared<std.sync.Mutex<TodoStoreData>> = new_todos_box()
+    defer release_todos_box(move store)
 
     fn list(filter: ListTodosQuery) -> Vec<Todo> {
         std.sync.Shared.with_mutex(store, { s =>
@@ -258,7 +257,7 @@ pub fn todos_openapi_json() -> str {
     reg.add<UpdateTodo>()
     reg.add<PatchTodo>()
     reg.add<ListTodosQuery>()
-    reg.add<ErrorResponse>()
+    reg.add<heme.HttpErrorDetail>()
 
     let cfg = heme.OpenApiConfig {
         title: "Heme — Todos API",
@@ -267,6 +266,7 @@ pub fn todos_openapi_json() -> str {
         server_url: "/",
         server_description: "Current server",
         default_tag: "Todos",
+        error_schema: "HttpErrorDetail",
     }
 
     let op_docs: Vec<heme.OperationDoc> = [

@@ -11,6 +11,7 @@ pub struct Schema.Attrs {
     pub format: str = ""
     pub min_len: i64 = -1i64
     pub max_len: i64 = -1i64
+    pub len: i64 = -1i64
     pub min: i64 = 0i64
     pub max: i64 = 0i64
     pub pattern: str = ""
@@ -124,16 +125,29 @@ impl Schema for f64 {
     fn register_schemas(mut _reg: Map<str, str>) {}
 }
 
+priv fn ds_ref_json(name: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("$$ref", ds_json_str("#/components/schemas/${name}"))
+    std.json.ObjectBuilder.finish(move o)
+}
+
 impl<T: Schema> Schema for Vec<T> {
     fn schema_name() -> str { "" }
     fn schema_json() -> str {
-        let item_json: str = Schema.schema_json<T>()
         let item_name: str = Schema.schema_name<T>()
-        if !item_name.is_empty() {
-            "{\"type\":\"array\",\"items\":{\"$$ref\":\"#/components/schemas/${item_name}\"}}"
+        let items_val: std.json.Value = if !item_name.is_empty() {
+            ds_ref_json(item_name)
         } else {
-            "{\"type\":\"array\",\"items\":${item_json}}"
+            let raw = Schema.schema_json<T>()
+            match (try std.json.decode<std.json.Value>(raw)) {
+                .Ok(v) => v,
+                .Err(_) => std.json.ObjectBuilder.finish(std.json.object()),
+            }
         }
+        let o = std.json.object()
+        o.push("type", ds_json_str("array"))
+        o.push("items", items_val)
+        std.json.encode(std.json.ObjectBuilder.finish(move o))
     }
     fn register_schemas(mut reg: Map<str, str>) {
         Schema.register_schemas<T>(mut reg)
@@ -141,18 +155,19 @@ impl<T: Schema> Schema for Vec<T> {
 }
 
 impl<T: Schema> Schema for Option<T> {
-    fn schema_name() -> str { Schema.schema_name<T>() }
+    fn schema_name() -> str { "" }
     fn schema_json() -> str {
         let inner_name = Schema.schema_name<T>()
-        if !inner_name.is_empty() {
-            "{\"anyOf\":[{\"$$ref\":\"#/components/schemas/${inner_name}\"},{\"type\":\"null\"}]}"
+        let inner_val: std.json.Value = if !inner_name.is_empty() {
+            ds_ref_json(inner_name)
         } else {
             let inner = Schema.schema_json<T>()
             match (try std.json.decode<std.json.Value>(inner)) {
-                .Ok(v) => std.json.encode(ds_make_nullable(move v)),
-                .Err(_) => inner,
+                .Ok(v) => v,
+                .Err(_) => std.json.ObjectBuilder.finish(std.json.object()),
             }
         }
+        std.json.encode(ds_make_nullable(move inner_val))
     }
     fn register_schemas(mut reg: Map<str, str>) {
         Schema.register_schemas<T>(mut reg)
@@ -160,7 +175,7 @@ impl<T: Schema> Schema for Option<T> {
 }
 
 impl<T: Schema> Schema for std.FieldPatch<T> {
-    fn schema_name() -> str { Schema.schema_name<T>() }
+    fn schema_name() -> str { "" }
     fn schema_json() -> str { Schema.schema_json<Option<T>>() }
     fn register_schemas(mut reg: Map<str, str>) {
         Schema.register_schemas<T>(mut reg)
@@ -170,13 +185,20 @@ impl<T: Schema> Schema for std.FieldPatch<T> {
 impl<V: Schema> Schema for Map<str, V> {
     fn schema_name() -> str { "" }
     fn schema_json() -> str {
-        let val_json: str = Schema.schema_json<V>()
         let val_name: str = Schema.schema_name<V>()
-        if !val_name.is_empty() {
-            "{\"type\":\"object\",\"additionalProperties\":{\"$$ref\":\"#/components/schemas/${val_name}\"}}"
+        let ap_val: std.json.Value = if !val_name.is_empty() {
+            ds_ref_json(val_name)
         } else {
-            "{\"type\":\"object\",\"additionalProperties\":${val_json}}"
+            let raw = Schema.schema_json<V>()
+            match (try std.json.decode<std.json.Value>(raw)) {
+                .Ok(v) => v,
+                .Err(_) => std.json.ObjectBuilder.finish(std.json.object()),
+            }
         }
+        let o = std.json.object()
+        o.push("type", ds_json_str("object"))
+        o.push("additionalProperties", ap_val)
+        std.json.encode(std.json.ObjectBuilder.finish(move o))
     }
     fn register_schemas(mut reg: Map<str, str>) {
         Schema.register_schemas<V>(mut reg)
@@ -211,6 +233,25 @@ priv fn ds_unwrap_optional(s: std.meta.Schema, ty: std.meta.Ty) -> (bool, std.me
         },
         _ => (false, ty),
     }
+}
+
+priv fn ds_unwrap_refined(s: std.meta.Schema, ty: std.meta.Ty) -> std.meta.Ty {
+    let cur = ty
+    for _ in 0u64..8u64 {
+        match std.meta.ty_node(s, cur) {
+            std.meta.TyNode.Named { def, .. } => {
+                match std.meta.def_info(s, def).shape {
+                    std.meta.DefShape.Refined { refined } => {
+                        cur = refined.base
+                        continue
+                    },
+                    _ => return cur,
+                }
+            },
+            _ => return cur,
+        }
+    }
+    cur
 }
 
 priv fn ds_scalar_schema(kind: std.meta.Scalar) -> std.json.Value {
@@ -263,6 +304,9 @@ priv fn ds_ty_schema(
         },
         std.meta.TyNode.Named { def, args } => {
             let info = std.meta.def_info(s, def)
+            if info.shape is std.meta.DefShape.Refined { refined } {
+                return ds_ty_schema(s, refined.base, depth + 1u64, mut deps)?
+            }
             if (info.path == "std.Vec" || info.name == "Vec") && args.len() == 1u64 {
                 let o = std.json.object()
                 o.push("type", ds_json_str("array"))
@@ -314,9 +358,24 @@ priv fn ds_literal_json(lit: std.meta.Literal) -> Option<std.json.Value> {
         .Int { high, low } => {
             if high == 0i64 {
                 .Some(ds_json_num("${low}"))
+            } else if high == -1i64 {
+                let inv = ~low
+                if inv < std.u64.MAX {
+                    .Some(ds_json_num("-${inv + 1u64}"))
+                } else {
+                    .None
+                }
             } else {
                 .None
             }
+        },
+        .F32 { bits } => {
+            let v = std.f32.from_bits(bits)
+            if std.f32.is_finite(v) { .Some(ds_json_num("${v}")) } else { .None }
+        },
+        .F64 { bits } | .Float { bits } => {
+            let v = std.f64.from_bits(bits)
+            if std.f64.is_finite(v) { .Some(ds_json_num("${v}")) } else { .None }
         },
         _ => .None,
     }
@@ -378,7 +437,7 @@ priv fn ds_add_json_prop(
 }
 
 priv fn ds_is_string_ty(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
-    match std.meta.ty_node(s, ty) {
+    match std.meta.ty_node(s, ds_unwrap_refined(s, ty)) {
         std.meta.TyNode.Str => true,
         std.meta.TyNode.View { elem } => ds_is_string_ty(s, elem),
         std.meta.TyNode.Named { def, .. } => std.meta.def_info(s, def).name == "str",
@@ -387,7 +446,7 @@ priv fn ds_is_string_ty(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
 }
 
 priv fn ds_is_array_ty(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
-    match std.meta.ty_node(s, ty) {
+    match std.meta.ty_node(s, ds_unwrap_refined(s, ty)) {
         std.meta.TyNode.Slice { .. } => true,
         std.meta.TyNode.Named { def, args } => {
             let info = std.meta.def_info(s, def)
@@ -398,7 +457,7 @@ priv fn ds_is_array_ty(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
 }
 
 priv fn ds_is_numeric_ty(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
-    match std.meta.ty_node(s, ty) {
+    match std.meta.ty_node(s, ds_unwrap_refined(s, ty)) {
         std.meta.TyNode.Scalar { kind } => !(kind is .Bool),
         _ => false,
     }
@@ -427,8 +486,8 @@ priv fn ds_build_struct_json(
         }
         let (is_opt, raw_inner_ty) = ds_unwrap_optional(s, f.ty)
         let inner_ty = match f.refined {
-            .Some(ref_info) if !is_opt => ref_info.base,
-            _ => raw_inner_ty,
+            .Some(ref_info) if !is_opt => ds_unwrap_refined(s, ref_info.base),
+            _ => ds_unwrap_refined(s, raw_inner_ty),
         }
         let prop = ds_ty_schema(s, inner_ty, 0u64, mut deps)?
         if is_opt {
@@ -481,21 +540,36 @@ priv fn ds_build_struct_json(
             }
         }
 
+        let has_min_len = std.meta.has_attr(f.attrs, "min_len")?
+        let has_max_len = std.meta.has_attr(f.attrs, "max_len")?
+        let has_exact_len = std.meta.has_attr(f.attrs, "len")?
         let min_len = std.meta.attr_int(f.attrs, "min_len", -1i64)?
         let max_len = std.meta.attr_int(f.attrs, "max_len", -1i64)?
+        let exact_len = std.meta.attr_int(f.attrs, "len", -1i64)?
+        if has_min_len && min_len < 0i64 {
+            fail ds_refuse(f.name, "`min_len` must be non-negative")
+        }
+        if has_max_len && max_len < 0i64 {
+            fail ds_refuse(f.name, "`max_len` must be non-negative")
+        }
+        if has_exact_len && exact_len < 0i64 {
+            fail ds_refuse(f.name, "`len` must be non-negative")
+        }
+        let eff_min_len = if min_len >= 0i64 { min_len } else { exact_len }
+        let eff_max_len = if max_len >= 0i64 { max_len } else { exact_len }
         if ds_is_string_ty(s, inner_ty) {
-            if min_len >= 0i64 {
-                prop = ds_add_json_prop(move prop, "minLength", ds_json_num("${min_len}"))
+            if eff_min_len >= 0i64 {
+                prop = ds_add_json_prop(move prop, "minLength", ds_json_num("${eff_min_len}"))
             }
-            if max_len >= 0i64 {
-                prop = ds_add_json_prop(move prop, "maxLength", ds_json_num("${max_len}"))
+            if eff_max_len >= 0i64 {
+                prop = ds_add_json_prop(move prop, "maxLength", ds_json_num("${eff_max_len}"))
             }
         } else if ds_is_array_ty(s, inner_ty) {
-            if min_len >= 0i64 {
-                prop = ds_add_json_prop(move prop, "minItems", ds_json_num("${min_len}"))
+            if eff_min_len >= 0i64 {
+                prop = ds_add_json_prop(move prop, "minItems", ds_json_num("${eff_min_len}"))
             }
-            if max_len >= 0i64 {
-                prop = ds_add_json_prop(move prop, "maxItems", ds_json_num("${max_len}"))
+            if eff_max_len >= 0i64 {
+                prop = ds_add_json_prop(move prop, "maxItems", ds_json_num("${eff_max_len}"))
             }
         }
 

@@ -46,14 +46,54 @@ priv fn fail_multipart<T>(field: str, msg: str) -> T fails { http.Answered } {
 
 priv fn unquote_param(raw: str) -> str {
     if raw.len() >= 2u64 && raw.starts_with("\"") && raw.ends_with("\"") {
-        raw[1u64..(raw.len() - 1u64)].clone()
+        let inner = raw[1u64..(raw.len() - 1u64)]
+        let out = ""
+        let escaped = false
+        for i in 0u64..inner.len() {
+            let b = inner.byte(i)
+            if escaped {
+                let s: [u8; 1] = [b]
+                out.push(std.text.from_utf8_lossy(s))
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else {
+                let s: [u8; 1] = [b]
+                out.push(std.text.from_utf8_lossy(s))
+            }
+        }
+        out
     } else {
         raw.clone()
     }
 }
 
+priv fn split_header_params(header_val: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0u64
+    let in_quotes = false
+    let escaped = false
+    for i in 0u64..header_val.len() {
+        let b = header_val.byte(i)
+        if escaped {
+            escaped = false
+        } else if in_quotes && b == '\\' {
+            escaped = true
+        } else if b == '"' {
+            in_quotes = !in_quotes
+        } else if b == ';' && !in_quotes {
+            out.push(header_val[start..i].clone())
+            start = i + 1u64
+        }
+    }
+    if start <= header_val.len() {
+        out.push(header_val[start..].clone())
+    }
+    out
+}
+
 priv fn extract_multipart_boundary(content_type: str) -> Option<str> {
-    for seg in content_type.split(";") {
+    for seg in split_header_params(content_type) {
         let trimmed = seg.trim()
         let eq_pos = try { trimmed.find("=")? } catch { NotFound => continue }
         let key = std.text.lower(trimmed[..eq_pos].trim())
@@ -69,7 +109,7 @@ priv fn extract_multipart_boundary(content_type: str) -> Option<str> {
 
 priv fn extract_disposition_param(header_val: str, want_key: str) -> Option<str> {
     let want = std.text.lower(want_key)
-    for seg in header_val.split(";") {
+    for seg in split_header_params(header_val) {
         let trimmed = seg.trim()
         let eq_pos = try { trimmed.find("=")? } catch { NotFound => continue }
         let key = std.text.lower(trimmed[..eq_pos].trim())
@@ -80,6 +120,21 @@ priv fn extract_disposition_param(header_val: str, want_key: str) -> Option<str>
     .None
 }
 
+priv fn is_valid_boundary_suffix(haystack: [u8], after_delim: u64) -> bool {
+    if after_delim >= haystack.len() {
+        return false
+    }
+    if after_delim + 2u64 <= haystack.len() && haystack[after_delim] == '-' && haystack[after_delim + 1u64] == '-' {
+        let tail = after_delim + 2u64
+        return tail == haystack.len() || haystack[tail] == '\r' || haystack[tail] == '\n' || haystack[tail] == ' ' || haystack[tail] == '\t'
+    }
+    let j = after_delim
+    while j < haystack.len() && (haystack[j] == ' ' || haystack[j] == '\t') {
+        j += 1u64
+    }
+    j < haystack.len() && (haystack[j] == '\r' || haystack[j] == '\n')
+}
+
 priv fn find_all_bytes(haystack: [u8], needle: [u8]) -> Vec<u64> {
     let out: Vec<u64> = []
     if needle.is_empty() || haystack.len() < needle.len() {
@@ -88,19 +143,22 @@ priv fn find_all_bytes(haystack: [u8], needle: [u8]) -> Vec<u64> {
     let nlen = needle.len()
     let i: u64 = 0u64
     while i + nlen <= haystack.len() {
-        let matched = for j in 0u64..nlen {
-            if haystack[i + j] != needle[j] {
-                break false
+        let at_line_start = i == 0u64 || haystack[i - 1u64] == '\n'
+        if at_line_start {
+            let matched = for j in 0u64..nlen {
+                if haystack[i + j] != needle[j] {
+                    break false
+                }
+            } else {
+                true
             }
-        } else {
-            true
+            if matched && is_valid_boundary_suffix(haystack, i + nlen) {
+                out.push(i)
+                i += nlen
+                continue
+            }
         }
-        if matched {
-            out.push(i)
-            i += nlen
-        } else {
-            i += 1u64
-        }
+        i += 1u64
     }
     out
 }
@@ -147,10 +205,18 @@ priv fn strip_trailing_cr(s: str) -> str {
     }
 }
 
+priv fn is_multipart_content_type(content_type: str) -> bool {
+    let media = match (try content_type.find(";")) {
+        .Ok(semi) => content_type[..semi],
+        .Err(_) => content_type,
+    }
+    std.text.lower(media.trim()) == "multipart/form-data"
+}
+
 /// Parses a `multipart/form-data` payload from `content_type` and raw `body` bytes,
 /// failing with HTTP `422` [[ValidationError]] when headers or boundaries are malformed.
 pub fn Multipart.parse(content_type: str, body: [u8]) -> Multipart fails { http.Answered } {
-    if !std.text.lower(content_type).contains("multipart/form-data") {
+    if !is_multipart_content_type(content_type) {
         fail_multipart<()>("content-type", "Expected multipart/form-data Content-Type")?
     }
     let .Some(boundary) = extract_multipart_boundary(content_type) else {
@@ -160,6 +226,9 @@ pub fn Multipart.parse(content_type: str, body: [u8]) -> Multipart fails { http.
     let positions = find_all_bytes(body, delim.view_of())
     if positions.len() < 2u64 {
         fail_multipart<()>("body", "Malformed multipart body: missing boundary delimiters")?
+    }
+    if positions.len() > 1025u64 {
+        fail_multipart<()>("body", "Multipart part count exceeds limit")?
     }
     let parts: Vec<MultipartPart> = []
     let saw_end = false
@@ -210,10 +279,8 @@ pub fn Multipart.parse(content_type: str, body: [u8]) -> Multipart fails { http.
         if name.is_empty() {
             fail_multipart<()>("body", "Multipart part missing Content-Disposition name")?
         }
-        let copied: Vec<u8> = []
-        for b in body_slice {
-            copied.push(b)
-        }
+        let copied = Vec.with_capacity<u8>(body_slice.len())
+        copied.push_bytes(body_slice)
         parts.push(MultipartPart {
             name,
             filename,

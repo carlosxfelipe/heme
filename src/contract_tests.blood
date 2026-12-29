@@ -123,3 +123,85 @@ test "check_openapi_contract allows additive changes and catches breaking schema
     assert summary.contains("newly required")
     assert summary.contains("enum value removed")
 }
+
+test "check_openapi_contract catches anyOf nullable narrowing, new required param/body, and invalid JSON" {
+    let bad_json = check_openapi_contract("{broken", "{}")
+    assert !bad_json.compatible
+
+    let base_spec = r##"{
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "get": {
+                    "responses": {
+                        "200": { "description": "OK" }
+                    }
+                }
+            }
+        },
+        "components": {
+            "schemas": {
+                "Status": { "type": "string", "enum": ["Open", "Closed"] },
+                "Holder": {
+                    "type": "object",
+                    "properties": {
+                        "first": { "anyOf": [{ "$ref": "#/components/schemas/Status" }, { "type": "null" }] },
+                        "second": { "anyOf": [{ "$ref": "#/components/schemas/Status" }, { "type": "null" }] }
+                    }
+                }
+            }
+        }
+    }"##
+
+    let cur_spec = r##"{
+        "openapi": "3.1.0",
+        "paths": {
+            "/items": {
+                "get": {
+                    "parameters": [
+                        { "name": "tenant", "in": "header", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "requestBody": {
+                        "required": true,
+                        "content": { "application/json": { "schema": { "type": "object" } } }
+                    },
+                    "responses": {
+                        "200": { "description": "OK" }
+                    }
+                }
+            }
+        },
+        "components": {
+            "schemas": {
+                "Status": { "type": "string", "enum": ["Open"] },
+                "Holder": {
+                    "type": "object",
+                    "properties": {
+                        "first": { "$ref": "#/components/schemas/Status" },
+                        "second": { "anyOf": [{ "$ref": "#/components/schemas/Status" }, { "type": "null" }] }
+                    }
+                }
+            }
+        }
+    }"##
+
+    let res = check_openapi_contract(base_spec, cur_spec)
+    assert !res.compatible
+    let summary = std.text.join(res.breaking_changes, "\n")
+    assert summary.contains("new required parameter 'header:tenant' added")
+    assert summary.contains("new required requestBody added")
+    assert summary.contains("schema.Holder.first: nullable field became non-nullable")
+    assert summary.contains("schema.Holder.first: enum value removed (Closed)")
+    assert summary.contains("schema.Holder.second: enum value removed (Closed)")
+}
+
+test "generate_openapi respects auto_bearer_auth: false while still honoring OperationDoc.secured" {
+    let reg = SchemaRegistry.new()
+    reg.add<ItemV1>()
+    let cfg = OpenApiConfig { title: "ManualAuth", bearer_auth: false, auto_bearer_auth: false }
+    let docs: [OperationDoc] = [OperationDoc { operation: "list", secured: true }]
+    let raw = generate_openapi(ContractApiV2Bad.Http.contract(), cfg, reg, docs)
+    let doc = std.json.decode<std.json.Value>(raw)?
+    assert (try doc.get("paths")?.get("/items")?.get("get")?.get("security")) is .Ok(_)
+    assert (try doc.get("components")?.get("securitySchemes")?.get("bearerAuth")) is .Ok(_)
+}

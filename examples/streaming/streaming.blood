@@ -73,10 +73,18 @@ priv fn seed_feed() -> FeedStoreData {
     }
 }
 
+priv fn new_feed_box() -> std.sync.Shared<std.sync.Mutex<FeedStoreData>> {
+    std.sync.Shared.new_mutex<FeedStoreData>(seed_feed())
+}
+
+priv fn release_feed_box(move b: std.sync.Shared<std.sync.Mutex<FeedStoreData>>) {
+    std.sync.Shared.release_mutex(move b)
+}
+
 /// Thread-safe in-memory [[EventFeed]] layer.
 pub layer EventFeedMemory: EventFeed {
-    let store: std.sync.Shared<std.sync.Mutex<FeedStoreData>> =
-        std.sync.Shared.new_mutex<FeedStoreData>(seed_feed())
+    let store: std.sync.Shared<std.sync.Mutex<FeedStoreData>> = new_feed_box()
+    defer release_feed_box(move store)
 
     fn since(last_id: u64) -> Vec<FeedEvent> {
         std.sync.Shared.with_mutex(store, { s =>
@@ -126,7 +134,7 @@ pub service StreamingApi {
     @http.post(path: "/upload", status: 200, public: true)
     @http.headers(content_type: "Content-Type")
     @http.raw_body(body)
-    fn upload_file(content_type: str, body: [u8]) -> UploadOut fails { http.Answered }
+    fn upload_file(content_type: Option<str>, body: [u8]) -> UploadOut fails { http.Answered }
 
     /// Inspect and increment server-side session visit counter
     @http.get(path: "/session", public: true)
@@ -152,7 +160,7 @@ pub layer StreamingApiLive: StreamingApi needs { EventFeed, heme.CurrentSession 
         let stream = heme.SseStream.new()
         stream.push_retry(1500u64)
         for ev in EventFeed.since(last_id) {
-            stream.push_json_with_id("${ev.seq}", ev.topic, ev)
+            stream.push_json(ev.topic, ev, "${ev.seq}")
         }
         fail http.Answered { answer: stream.to_response() }
     }
@@ -170,15 +178,15 @@ pub layer StreamingApiLive: StreamingApi needs { EventFeed, heme.CurrentSession 
         fail http.Answered { answer: out.to_response() }
     }
 
-    fn upload_file(content_type: str, body: [u8]) -> UploadOut fails { http.Answered } {
-        let form = heme.Multipart.parse(content_type, body)?
+    fn upload_file(content_type: Option<str>, body: [u8]) -> UploadOut fails { http.Answered } {
+        let form = heme.Multipart.parse(content_type ?? "", body)?
         let title = form.require_field("title")?
         match form.file("file") {
             .Some(f) => UploadOut {
                 title,
                 filename: f.filename.clone() ?? "unnamed",
                 content_type: f.content_type.clone(),
-                size: f.raw_bytes().len(),
+                size: f.as_bytes().len(),
             },
             .None => UploadOut {
                 title,

@@ -608,3 +608,70 @@ test "OpenAPI resolves qualified schema names instead of falling back to string"
     let resp_schema = doc.get("paths")?.get("/qualified")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("application/json")?.get("schema")?
     assert resp_schema.get("$$ref")?.as_str() == .Some("#/components/schemas/EchoOut")
 }
+
+test "Middleware security hardening: RequestId CRLF strip, TrustedHost fail-closed, CIDR/XFF spoof guard, and u64::MAX window overflow" {
+    assert http.Status.status(HttpException { status: 418u16, detail: "teapot" }) == 418u16
+    assert host_without_port("::1") == "::1"
+    assert is_trusted_proxy("10.1.2.3", ["::ffff:10.0.0.0/104"])
+
+    let rl_max = RateLimiter.new(RateLimitConfig { max_requests: 5u64, window_secs: 60u64 })
+    let edge = rl_max.check("k", std.u64.MAX - 1u64)
+    assert edge.allowed
+    assert edge.reset_at == std.u64.MAX
+
+    let injected_resp = HttpException { status: 400u16, detail: "bad" }
+        .with_header("X-Custom\r\n", "ok\r\nEvil: injected")
+        .to_response()
+    assert injected_resp.header("Evil") is .None
+    assert injected_resp.header("X-Custom") == .Some("okEvil: injected")
+
+    assert sanitize_header_name("X-Custom\r\n: ") == "X-Custom"
+    assert sanitize_header_value("ok\r\n\x00evil") == "okevil"
+
+    provide { TestEchoLive, TestEchoApi.Http.App, RequestIdApp } {
+        let too_long = "a".repeat(130u64)
+        let req_long_id = http.call(.Get, "/items/1", "X-Request-Id: ${too_long}\r\n")
+        assert req_long_id.header("X-Request-Id") == .Some("req-1")
+
+        let req_ctl_id = http.call(.Get, "/items/1", "X-Request-Id: ok\x00evil\r\n")
+        let got_id = req_ctl_id.header("X-Request-Id") ?? ""
+        assert !got_id.contains("\x00")
+    }
+
+    provide { TestEchoLive, TestEchoApi.Http.App, TrustedHostApp(TrustedHostConfig { allowed_hosts: [] }) } {
+        let empty_allowlist = http.call(.Get, "/items/1", "Host: example.com\r\n")
+        assert empty_allowlist.status == 421u16
+    }
+
+    let xff_clock = std.sync.Shared.new_atomic<u64>(700u64)
+    defer std.sync.Shared.release_atomic(move xff_clock)
+    let xff_cfg = RateLimitConfig {
+        max_requests: 1u64,
+        window_secs: 60u64,
+        trust_proxy: true,
+        proxy_headers: ["X-Forwarded-For"],
+        trusted_proxies: ["10.0.0.0/8"],
+    }
+    let c1 = xff_clock.share()
+    provide { TestEchoLive, TestEchoApi.Http.App, FixedClock(move c1), RateLimitApp(xff_cfg) } {
+        // Non-IP spoofed hop before trusted proxy falls back to "unknown" instead of creating arbitrary buckets.
+        let r1 = http.call(.Get, "/items/1", "X-Forwarded-For: evil-string, 10.0.0.2\r\n")
+        assert r1.status == 200u16
+        let r2 = http.call(.Get, "/items/1", "X-Forwarded-For: another-junk, 10.0.0.3\r\n")
+        assert r2.status == 429u16
+    }
+
+    // Exercise Principal.has_scope and CurrentPrincipalFixed unit-test layer.
+    let fixed = Principal { id: "u-9", roles: ["editor"], scopes: ["read:items", "write:items"] }
+    assert fixed.has_role("editor")
+    assert !fixed.has_role("admin")
+    assert fixed.has_scope("read:items")
+    assert !fixed.has_scope("delete:items")
+
+    provide { CurrentPrincipalFixed(fixed.clone()) } {
+        assert CurrentPrincipal.get() == .Some(fixed.clone())
+        assert CurrentPrincipal.require()? == fixed.clone()
+        assert CurrentPrincipal.require_role("editor")? == fixed
+        assert (try CurrentPrincipal.require_role("admin")) is .Err(http.Answered { .. })
+    }
+}

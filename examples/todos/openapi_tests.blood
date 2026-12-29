@@ -44,5 +44,12 @@ test "todos_openapi_json emits valid OpenAPI 3.1 with paths, query params, and c
     assert (try schemas.get("PatchTodo")) is .Ok(_)
     assert (try schemas.get("ListTodosQuery")) is .Ok(_)
     assert (try schemas.get("Priority")) is .Ok(_)
-    assert (try schemas.get("ErrorResponse")) is .Ok(_)
+    assert (try schemas.get("HttpErrorDetail")) is .Ok(_)
+
+    let same = heme.check_openapi_contract(raw, raw)
+    assert same.compatible
+
+    let broken = raw.replace("\"/todos/{id}\"", "\"/todos/v2/{id}\"")
+    let diff = heme.check_openapi_contract(raw, broken)
+    assert !diff.compatible
 }

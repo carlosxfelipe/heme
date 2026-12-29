@@ -18,6 +18,17 @@ priv service TcDemoApi {
     @http.body(input)
     fn create(input: TcEchoIn) -> TcEchoIn
 
+    @http.head(path: "/ping", public: true)
+    fn ping_head() -> ()
+
+    @http.put(path: "/items", public: true)
+    @http.body(input)
+    fn replace_item(input: TcEchoIn) -> TcEchoIn
+
+    @http.patch(path: "/items", public: true)
+    @http.body(input)
+    fn patch_item(input: TcEchoIn) -> TcEchoIn
+
     @http.get(path: "/visit", public: true)
     fn visit() -> TcSessionOut
 
@@ -36,6 +47,16 @@ priv service TcDemoApi {
 priv layer TcDemoLive: TcDemoApi needs { CurrentSession } {
     fn create(input: TcEchoIn) -> TcEchoIn {
         input.clone()
+    }
+
+    fn ping_head() -> () { () }
+
+    fn replace_item(input: TcEchoIn) -> TcEchoIn {
+        TcEchoIn { title: "put:${input.title}" }
+    }
+
+    fn patch_item(input: TcEchoIn) -> TcEchoIn {
+        TcEchoIn { title: "patch:${input.title}" }
     }
 
     fn visit() -> TcSessionOut {
@@ -82,6 +103,7 @@ test "TestClient sends JSON, preserves Bearer headers, and persists/expires cook
         let created = client.post_json("/items", TcEchoIn { title: "Shipped" })
         assert created.status == 201u16
         assert created.content_type.starts_with("application/json")
+        assert created.text_lossy().contains("Shipped")
         assert created.json<TcEchoIn>()? == TcEchoIn { title: "Shipped" }
 
         let v1 = client.get("/visit")
@@ -145,5 +167,27 @@ test "TestClient constructors (with_json, with_bearer), clear_header, and json_v
         full_client.clear_header("authorization")
         let w4 = full_client.get("/whoami")
         assert w4.json<TcEchoIn>()?.title == "none"
+
+        let head_resp = json_client.head("/ping")
+        assert head_resp.status == 204u16
+        assert head_resp.bytes().is_empty()
+
+        let put_raw = json_client.put("/items", "{\"title\":\"raw\"}")
+        assert put_raw.status == 200u16
+        assert put_raw.json<TcEchoIn>()?.title == "put:raw"
+
+        let put_typed = bearer_client.put_json("/items", TcEchoIn { title: "typed" })
+        assert put_typed.status == 200u16
+        assert put_typed.bytes().len() > 0u64
+        assert put_typed.json<TcEchoIn>()?.title == "put:typed"
+
+        let patch_typed = bearer_client.patch_json("/items", TcEchoIn { title: "pat" })
+        assert patch_typed.status == 200u16
+        assert patch_typed.json<TcEchoIn>()?.title == "patch:pat"
+
+        let _ = full_client.get("/visit")
+        assert full_client.cookie("tc_sid") is .Some(_)
+        full_client.clear_cookies()
+        assert full_client.cookie("tc_sid") is .None
     }
 }

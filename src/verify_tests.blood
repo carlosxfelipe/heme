@@ -3,23 +3,21 @@ namespace heme
 
 priv fn draw_ascii_str(mut t: std.Tape, max_len: u64, alphabet: str) -> str {
     let n = t.pick(max_len + 1u64)
-    let out = std.bytes.Bytes.new()
-    std.bytes.Bytes.reserve(mut out, n)
+    let out = std.bytes.Bytes.with_capacity(n)
     for _ in 0u64..n {
         let idx = t.pick(alphabet.len())
         out.push_byte(alphabet.byte(idx))
     }
-    std.bytes.Bytes.into_str_lossy(move out)
+    out.into_str_lossy()
 }
 
 priv fn draw_random_ascii_str(mut t: std.Tape, max_len: u64) -> str {
     let n = t.pick(max_len + 1u64)
-    let out = std.bytes.Bytes.new()
-    std.bytes.Bytes.reserve(mut out, n)
+    let out = std.bytes.Bytes.with_capacity(n)
     for _ in 0u64..n {
         out.push_byte(t.pick(128u64).to_u8())
     }
-    std.bytes.Bytes.into_str_lossy(move out)
+    out.into_str_lossy()
 }
 
 @derive(Validate)
@@ -40,15 +38,44 @@ test "property: escape_html never leaves raw angle brackets or quotes" {
     verify.property(.{ seed: 101u64, trials: 200u64 }) { mut t =>
         let raw = draw_ascii_str(mut t, 40u64, "ab<>/\"'&script123 \n")
         let escaped = escape_html(raw)
-        !escaped.contains("<") && !escaped.contains(">")
+        !escaped.contains("<")
+            && !escaped.contains(">")
+            && !escaped.contains("\"")
+            && !escaped.contains("'")
     }
 }
 
-test "property: scalar_csp_with never allows CRLF or semicolon injection in connect_src" {
+test "property: scalar_csp_for never allows CRLF, quote, or semicolon injection in script_url or connect_src" {
     verify.property(.{ seed: 202u64, trials: 200u64 }) { mut t =>
-        let origin = draw_ascii_str(mut t, 32u64, "https://a.b:8080;\r\n ")
-        let csp = scalar_csp_with("", [origin])
-        !csp.contains("\r") && !csp.contains("\n") && csp.contains("frame-ancestors 'none'")
+        let suffix = draw_ascii_str(mut t, 32u64, "a.b:8080/js?x='\"\r\n; ")
+        let injected = "https://${suffix}"
+        let csp = scalar_csp_for(ScalarConfig {
+            script_url: injected.clone(),
+            proxy_url: injected.clone(),
+            connect_src: [injected, suffix],
+        })
+        let directives = csp.split("; ")
+        let script_ok = for d in directives {
+            if d.starts_with("script-src ") {
+                break !d.contains("'unsafe-inline'") && !d.contains("?")
+            }
+        } else {
+            false
+        }
+        let connect_ok = for d in directives {
+            if d.starts_with("connect-src ") {
+                break !d.contains("'unsafe-inline'") && !d.contains("?")
+            }
+        } else {
+            false
+        }
+        !csp.contains("\r")
+            && !csp.contains("\n")
+            && !csp.contains("\"")
+            && directives.len() == 10u64
+            && script_ok
+            && connect_ok
+            && csp.contains("frame-ancestors 'none'")
     }
 }
 
@@ -85,8 +112,12 @@ test "fuzz scalar escape_html and CSP builder never trap on arbitrary ASCII" (se
     let _ = seed
     let s = draw_random_ascii_str(mut t, 64u64)
     let esc = escape_html(s)
-    let csp = scalar_csp_with(s.clone(), [s])
-    assert !esc.contains("<") && !esc.contains(">")
+    let csp = scalar_csp_for(ScalarConfig {
+        script_url: "https://${s}",
+        proxy_url: "https://${s}",
+        connect_src: [s],
+    })
+    assert !esc.contains("<") && !esc.contains(">") && !esc.contains("\"") && !esc.contains("'")
     assert !csp.contains("\r") && !csp.contains("\n")
 }
 

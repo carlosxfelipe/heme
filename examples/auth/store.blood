@@ -55,7 +55,7 @@ pub enum StoreError {
 }
 
 /// Persistence contract for `examples/auth` (backed by `SqliteAuthStore`).
-pub service AuthStore {
+pub shareable service AuthStore {
     fn get_user_by_email(email: str) -> UserRecord fails { StoreError }
     fn get_user_by_id(id: str) -> UserRecord fails { StoreError }
     fn create_user(
@@ -89,8 +89,8 @@ pub service AuthStore {
     fn create_otp(id: str, user_id: str, code_hash: str, expires_at: i64, now: i64) fails { StoreError }
     fn get_latest_active_otp(user_id: str, now: i64) -> OtpRecord fails { StoreError }
     fn list_user_otps(user_id: str, limit: u64) -> Vec<OtpRecord> fails { StoreError }
-    fn increment_otp_attempts(otp_id: str) fails { StoreError }
-    fn mark_otp_used(otp_id: str, now: i64) fails { StoreError }
+    fn increment_otp_attempts(otp_id: str, max_attempts: i64) -> i64 fails { StoreError }
+    fn mark_otp_used(otp_id: str, now: i64, max_attempts: i64) -> bool fails { StoreError }
     fn invalidate_user_otps(user_id: str, now: i64) fails { StoreError }
 }
 
@@ -98,6 +98,8 @@ pub service AuthStore {
 pub fn init_auth_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { StoreError } {
     let sql = """
         PRAGMA foreign_keys = ON;
+        PRAGMA journal_mode = WAL;
+        PRAGMA busy_timeout = 5000;
         CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY,
             email TEXT NOT NULL UNIQUE,
@@ -226,8 +228,8 @@ priv fn query_db(
     })
 }
 
-priv fn fetch_user_by_id(
-    box: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>,
+priv fn fetch_user_by_id_db(
+    mut db: bsqlite.Database,
     id: str,
     now: i64,
 ) -> UserRecord needs { std.sys.Fs } fails { StoreError } {
@@ -241,11 +243,26 @@ priv fn fetch_user_by_id(
         WHERE u.id = ?
         LIMIT 1
     """
-    let rows = query_db(box, sql, [bsqlite.OwnedVal.Int(now), bsqlite.OwnedVal.text(id)])?
+    let rows = try {
+        let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.Int(now), bsqlite.OwnedVal.text(id)]
+        db.query_params(sql, params.view_of())?
+    } catch {
+        e => fail StoreError.Io { detail: "${e}" },
+    }
     if rows.is_empty() {
         fail StoreError.NotFound
     }
     decode_user_row(rows, 0u64)?
+}
+
+priv fn fetch_user_by_id(
+    box: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>,
+    id: str,
+    now: i64,
+) -> UserRecord needs { std.sys.Fs } fails { StoreError } {
+    std.sync.Shared.with_mutex(box, { mut db =>
+        fetch_user_by_id_db(mut db, id, now)?
+    })
 }
 
 /// Thread-safe SQLite implementation of [[AuthStore]].
@@ -332,25 +349,24 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
         is_superuser: Option<bool>,
         now: i64,
     ) -> UserRecord fails { StoreError } {
-        let cur = fetch_user_by_id(box, user_id, now_unix_s())?
-        let next_name = name ?? cur.name
-        let next_birth: Option<str> = match birth_date {
-            .Unchanged => cur.birth_date,
-            .Clear => .None,
-            .Set { value } => .Some(value.clone()),
-        }
-        let next_active = is_active ?? cur.is_active
-        let next_staff = is_staff ?? cur.is_staff
-        let next_super = is_superuser ?? cur.is_superuser
-        let sql = """
-            UPDATE users
-            SET name = ?, birth_date = ?, is_active = ?, is_staff = ?, is_superuser = ?, updated_at = ?
-            WHERE id = ?
-        """
-        let _ = exec_db(
-            box,
-            sql,
-            [
+        std.sync.Shared.with_mutex(box, { mut db =>
+            let query_now = now_unix_s()
+            let cur = fetch_user_by_id_db(mut db, user_id, query_now)?
+            let next_name = name ?? cur.name
+            let next_birth: Option<str> = match birth_date {
+                .Unchanged => cur.birth_date,
+                .Clear => .None,
+                .Set { value } => .Some(value.clone()),
+            }
+            let next_active = is_active ?? cur.is_active
+            let next_staff = is_staff ?? cur.is_staff
+            let next_super = is_superuser ?? cur.is_superuser
+            let sql = """
+                UPDATE users
+                SET name = ?, birth_date = ?, is_active = ?, is_staff = ?, is_superuser = ?, updated_at = ?
+                WHERE id = ?
+            """
+            let params: Vec<bsqlite.OwnedVal> = [
                 bsqlite.OwnedVal.text(next_name),
                 opt_str_param(next_birth),
                 bsqlite.OwnedVal.Int(if next_active { 1i64 } else { 0i64 }),
@@ -358,9 +374,15 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
                 bsqlite.OwnedVal.Int(if next_super { 1i64 } else { 0i64 }),
                 bsqlite.OwnedVal.Int(now),
                 bsqlite.OwnedVal.text(user_id),
-            ],
-        )?
-        fetch_user_by_id(box, user_id, now_unix_s())?
+            ]
+            let _ = try {
+                db.exec_params(sql, params.view_of())?
+            } catch {
+                bsqlite.Error.Constraint { .. } => fail StoreError.Conflict,
+                e => fail StoreError.Io { detail: "${e}" },
+            }
+            fetch_user_by_id_db(mut db, user_id, query_now)?
+        })
     }
 
     fn delete_user(user_id: str) fails { StoreError } {
@@ -550,20 +572,21 @@ pub layer SqliteAuthStore(move db: bsqlite.Database): AuthStore needs { std.sys.
         out
     }
 
-    fn increment_otp_attempts(otp_id: str) fails { StoreError } {
-        let _ = exec_db(
+    fn increment_otp_attempts(otp_id: str, max_attempts: i64) -> i64 fails { StoreError } {
+        exec_db(
             box,
-            "UPDATE password_reset_otps SET attempts = attempts + 1 WHERE id = ?",
-            [bsqlite.OwnedVal.text(otp_id)],
+            "UPDATE password_reset_otps SET attempts = attempts + 1 WHERE id = ? AND used_at IS NULL AND attempts < ?",
+            [bsqlite.OwnedVal.text(otp_id), bsqlite.OwnedVal.Int(max_attempts)],
         )?
     }
 
-    fn mark_otp_used(otp_id: str, now: i64) fails { StoreError } {
-        let _ = exec_db(
+    fn mark_otp_used(otp_id: str, now: i64, max_attempts: i64) -> bool fails { StoreError } {
+        let changed = exec_db(
             box,
-            "UPDATE password_reset_otps SET used_at = ? WHERE id = ?",
-            [bsqlite.OwnedVal.Int(now), bsqlite.OwnedVal.text(otp_id)],
+            "UPDATE password_reset_otps SET used_at = ? WHERE id = ? AND used_at IS NULL AND attempts < ?",
+            [bsqlite.OwnedVal.Int(now), bsqlite.OwnedVal.text(otp_id), bsqlite.OwnedVal.Int(max_attempts)],
         )?
+        changed > 0i64
     }
 
     fn invalidate_user_otps(user_id: str, now: i64) fails { StoreError } {

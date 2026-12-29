@@ -9,57 +9,15 @@ pub struct ContractCheck {
     pub breaking_changes: Vec<str>
 }
 
-priv fn ct_obj_field(v: std.json.Value, name: str) -> Option<std.json.Value> {
-    match v {
-        .Object { keys, values } => {
-            let n = std.num.min<u64>(keys.len(), values.len())
-            for i in 0u64..n {
-                if keys.get(i) == name {
-                    return .Some(values.get(i).clone())
-                }
-            }
-            .None
-        },
-        _ => .None,
-    }
-}
-
-priv fn ct_as_str(v: std.json.Value) -> Option<str> {
-    match v {
-        .Str { value } => .Some(value.clone()),
-        _ => .None,
-    }
-}
-
-priv fn ct_as_bool(v: std.json.Value) -> Option<bool> {
-    match v {
-        .Bool { value } => .Some(value),
-        _ => .None,
-    }
-}
-
-priv fn ct_encode(v: std.json.Value) -> str {
-    std.json.encode(v)
-}
-
-priv fn ct_list_contains(items: Vec<str>, needle: str) -> bool {
-    for item in items {
-        if item == needle {
-            return true
-        }
-    }
-    false
-}
-
 priv fn ct_string_list(v: std.json.Value, field: str) -> Vec<str> {
     let out: Vec<str> = []
-    let .Some(raw) = ct_obj_field(v, field) else { return out }
+    let .Some(raw) = v.get_view(field) else { return out }
     match raw {
         .List { items } => {
             for i in 0u64..items.len() {
-                match ct_as_str(items.get(i)) {
-                    .Some(s) => out.push(s),
-                    .None => out.push(ct_encode(items.get(i))),
+                match items[i].as_str() {
+                    .Some(s) => out.push(s.clone()),
+                    .None => out.push(std.json.encode(items[i])),
                 }
             }
         },
@@ -69,31 +27,115 @@ priv fn ct_string_list(v: std.json.Value, field: str) -> Vec<str> {
 }
 
 priv fn ct_schemas_map(doc: std.json.Value) -> Option<std.json.Value> {
-    let .Some(components) = ct_obj_field(doc, "components") else { return .None }
-    ct_obj_field(components, "schemas")
+    let .Some(components) = doc.get_view("components") else { return .None }
+    match components.get_view("schemas") {
+        .Some(s) => .Some(s.to_owned()),
+        .None => .None,
+    }
 }
 
 priv fn ct_resolve_ref(
     schema: std.json.Value,
     schemas_opt: Option<std.json.Value>,
 ) -> (std.json.Value, str) {
-    let .Some(ref_val) = ct_obj_field(schema, "$$ref") else {
-        return (schema.clone(), "")
+    let cur = schema.clone()
+    let first_ref = ""
+    for _ in 0u64..8u64 {
+        let .Some(ref_val) = cur.get_view("$$ref") else {
+            return (cur, first_ref)
+        }
+        let .Some(ref_str) = ref_val.as_str() else {
+            return (cur, first_ref)
+        }
+        if first_ref.is_empty() {
+            first_ref = ref_str.clone()
+        }
+        let prefix = "#/components/schemas/"
+        if !ref_str.starts_with(prefix) {
+            return (cur, first_ref)
+        }
+        let name = ref_str[prefix.len()..]
+        let .Some(schemas_obj) = schemas_opt else {
+            return (cur, first_ref)
+        }
+        match schemas_obj.get_view(name) {
+            .Some(resolved) => cur = resolved.to_owned(),
+            .None => return (cur, first_ref),
+        }
     }
-    let .Some(ref_str) = ct_as_str(ref_val) else {
-        return (schema.clone(), "")
+    (cur, first_ref)
+}
+
+priv fn ct_is_null_schema(schema: std.json.Value, schemas_opt: Option<std.json.Value>) -> bool {
+    let (resolved, _) = ct_resolve_ref(schema, schemas_opt)
+    match resolved.get_view("type") {
+        .Some(t) => t.as_str() == .Some("null"),
+        .None => false,
     }
-    let prefix = "#/components/schemas/"
-    if !ref_str.starts_with(prefix) {
-        return (schema.clone(), ref_str)
+}
+
+priv fn ct_split_nullable(
+    schema: std.json.Value,
+    schemas_opt: Option<std.json.Value>,
+) -> (bool, Option<std.json.Value>) {
+    let (resolved, _) = ct_resolve_ref(schema, schemas_opt)
+    for kw in ["anyOf", "oneOf"] {
+        if resolved.get_view(kw) is .Some(std.json.Value.List { items }) {
+            let has_null = false
+            let non_null: Vec<std.json.Value> = []
+            for i in 0u64..items.len() {
+                if ct_is_null_schema(items[i], schemas_opt) {
+                    has_null = true
+                } else {
+                    non_null.push(items[i].clone())
+                }
+            }
+            if has_null && non_null.len() == 1u64 {
+                return (true, .Some(non_null[0u64].clone()))
+            }
+        }
     }
-    let name = ref_str[prefix.len()..]
-    let .Some(schemas_obj) = schemas_opt else {
-        return (schema.clone(), ref_str)
+    if resolved.get_view("type") is .Some(std.json.Value.List { items }) {
+        let has_null = false
+        let non_null_count: u64 = 0u64
+        for i in 0u64..items.len() {
+            if items[i].as_str() == .Some("null") {
+                has_null = true
+            } else {
+                non_null_count += 1u64
+            }
+        }
+        if has_null && non_null_count == 1u64 {
+            return (true, .None)
+        }
     }
-    match ct_obj_field(schemas_obj, name) {
-        .Some(resolved) => (resolved, ref_str),
-        .None => (schema.clone(), ref_str),
+    (false, .None)
+}
+
+priv fn ct_diff_variant_list(
+    base_list: Vec<std.json.Value>,
+    cur_list: Vec<std.json.Value>,
+    label: str,
+    kw: str,
+    base_schemas: Option<std.json.Value>,
+    cur_schemas: Option<std.json.Value>,
+    visited: Vec<str>,
+    mut out: Vec<str>,
+) {
+    if cur_list.len() < base_list.len() {
+        out.push("${label}: ${kw} branches reduced (${base_list.len()} -> ${cur_list.len()})")
+        return
+    }
+    for i in 0u64..base_list.len() {
+        ct_diff_schema(
+            base_list[i],
+            cur_list[i],
+            "${label}.${kw}[${i}]",
+            base_schemas,
+            cur_schemas,
+            visited,
+            mut out,
+        )
     }
 }
 
@@ -103,21 +145,24 @@ priv fn ct_diff_schema(
     path: str,
     base_schemas: Option<std.json.Value>,
     cur_schemas: Option<std.json.Value>,
-    mut visited: Vec<str>,
+    visited: Vec<str>,
     mut out: Vec<str>,
 ) {
     let (base, base_ref) = ct_resolve_ref(base_raw, base_schemas)
     let (cur, cur_ref) = ct_resolve_ref(cur_raw, cur_schemas)
 
+    let next_visited = visited.clone()
     if !base_ref.is_empty() && !cur_ref.is_empty() {
         let visit_key = "${base_ref}=>${cur_ref}"
-        if ct_list_contains(visited, visit_key) {
+        if next_visited.contains(visit_key) {
             return
         }
-        visited.push(visit_key)
+        next_visited.push(visit_key)
     }
 
-    if ct_encode(base) == ct_encode(cur) {
+    let enc_base = std.json.encode(base)
+    let enc_cur = std.json.encode(cur)
+    if enc_base == enc_cur && !enc_base.contains("\"$$ref\"") {
         return
     }
 
@@ -128,12 +173,42 @@ priv fn ct_diff_schema(
         return
     }
 
-    match ct_obj_field(base, "type") {
+    let (base_null, base_unwrapped) = ct_split_nullable(base, base_schemas)
+    let (cur_null, cur_unwrapped) = ct_split_nullable(cur, cur_schemas)
+    if base_null && !cur_null {
+        out.push("${path}: nullable field became non-nullable")
+    }
+    if base_unwrapped is .Some(bu) {
+        let next_cur = match cur_unwrapped {
+            .Some(cu) => cu,
+            .None => cur.clone(),
+        }
+        ct_diff_schema(bu, next_cur, path, base_schemas, cur_schemas, next_visited, mut out)
+        return
+    } else if cur_unwrapped is .Some(cu) {
+        ct_diff_schema(base, cu, path, base_schemas, cur_schemas, next_visited, mut out)
+        return
+    }
+
+    for kw in ["anyOf", "oneOf", "allOf"] {
+        match (base.get_view(kw), cur.get_view(kw)) {
+            (.Some(std.json.Value.List { items: bi }), .Some(std.json.Value.List { items: ci })) => {
+                let bv: Vec<std.json.Value> = [bi[k].clone() for k in 0u64..bi.len()]
+                let cv: Vec<std.json.Value> = [ci[k].clone() for k in 0u64..ci.len()]
+                ct_diff_variant_list(bv, cv, path, kw, base_schemas, cur_schemas, next_visited, mut out)
+            },
+            (.Some(_), .None) => out.push("${path}: ${kw} constraint removed"),
+            (.None, .Some(_)) => out.push("${path}: ${kw} constraint added"),
+            _ => {},
+        }
+    }
+
+    match base.get_view("type") {
         .Some(bt) => {
-            let b_enc = ct_encode(bt)
-            match ct_obj_field(cur, "type") {
+            let b_enc = std.json.encode(bt)
+            match cur.get_view("type") {
                 .Some(ct) => {
-                    let c_enc = ct_encode(ct)
+                    let c_enc = std.json.encode(ct)
                     if c_enc != b_enc {
                         out.push("${path}: type changed (${b_enc} -> ${c_enc})")
                     }
@@ -144,12 +219,12 @@ priv fn ct_diff_schema(
         .None => {},
     }
 
-    match ct_obj_field(base, "format") {
+    match base.get_view("format") {
         .Some(bf) => {
-            let b_enc = ct_encode(bf)
-            match ct_obj_field(cur, "format") {
+            let b_enc = std.json.encode(bf)
+            match cur.get_view("format") {
                 .Some(cf) => {
-                    let c_enc = ct_encode(cf)
+                    let c_enc = std.json.encode(cf)
                     if c_enc != b_enc {
                         out.push("${path}: format changed (${b_enc} -> ${c_enc})")
                     }
@@ -163,7 +238,7 @@ priv fn ct_diff_schema(
     let base_req = ct_string_list(base, "required")
     let cur_req = ct_string_list(cur, "required")
     for req in cur_req {
-        if !ct_list_contains(base_req, req) {
+        if !base_req.contains(req) {
             out.push("${path}.${req}: newly required")
         }
     }
@@ -172,31 +247,34 @@ priv fn ct_diff_schema(
     if !base_enum.is_empty() {
         let cur_enum = ct_string_list(cur, "enum")
         for ev in base_enum {
-            if !ct_list_contains(cur_enum, ev) {
+            if !cur_enum.contains(ev) {
                 out.push("${path}: enum value removed (${ev})")
             }
         }
     }
 
-    if ct_obj_field(base, "properties") is .Some(bp) {
+    if base.get_view("properties") is .Some(bp) {
         if bp is std.json.Value.Object { keys: pkeys, values: pvals } {
-            let cur_props = ct_obj_field(cur, "properties")
+            let cur_props = cur.get_view("properties")
             let n = std.num.min<u64>(pkeys.len(), pvals.len())
             for i in 0u64..n {
-                let pname = pkeys.get(i).clone()
+                let pname = pkeys[i].clone()
                 let cur_prop: Option<std.json.Value> = match cur_props {
-                    .Some(cp) => ct_obj_field(cp, pname),
+                    .Some(cp) => match cp.get_view(pname) {
+                        .Some(v) => .Some(v.to_owned()),
+                        .None => .None,
+                    },
                     .None => .None,
                 }
                 match cur_prop {
                     .Some(cprop) => {
                         ct_diff_schema(
-                            pvals.get(i).clone(),
+                            pvals[i],
                             cprop,
                             "${path}.${pname}",
                             base_schemas,
                             cur_schemas,
-                            mut visited,
+                            next_visited,
                             mut out,
                         )
                     },
@@ -206,23 +284,23 @@ priv fn ct_diff_schema(
         }
     }
 
-    if ct_obj_field(base, "items") is .Some(bi) {
-        match ct_obj_field(cur, "items") {
+    if base.get_view("items") is .Some(bi) {
+        match cur.get_view("items") {
             .Some(ci) => ct_diff_schema(
                 bi,
                 ci,
                 "${path}[]",
                 base_schemas,
                 cur_schemas,
-                mut visited,
+                next_visited,
                 mut out,
             ),
             .None => out.push("${path}: array items schema removed"),
         }
     }
 
-    if ct_obj_field(base, "additionalProperties") is .Some(bap) {
-        match ct_obj_field(cur, "additionalProperties") {
+    if base.get_view("additionalProperties") is .Some(bap) {
+        match cur.get_view("additionalProperties") {
             .Some(cap) => {
                 if (bap is std.json.Value.Object { .. }) && (cap is std.json.Value.Object { .. }) {
                     ct_diff_schema(
@@ -231,11 +309,11 @@ priv fn ct_diff_schema(
                         "${path}.<value>",
                         base_schemas,
                         cur_schemas,
-                        mut visited,
+                        next_visited,
                         mut out,
                     )
-                } else if ct_encode(bap) != ct_encode(cap) {
-                    out.push("${path}: additionalProperties changed (${ct_encode(bap)} -> ${ct_encode(cap)})")
+                } else if std.json.encode(bap) != std.json.encode(cap) {
+                    out.push("${path}: additionalProperties changed (${std.json.encode(bap)} -> ${std.json.encode(cap)})")
                 }
             },
             .None => out.push("${path}: additionalProperties removed"),
@@ -254,19 +332,19 @@ priv fn ct_diff_schema(
         "maxItems",
     ]
     for key in constraint_keys {
-        if ct_obj_field(base, key) is .Some(bv) {
-            let b_enc = ct_encode(bv)
-            match ct_obj_field(cur, key) {
+        if base.get_view(key) is .Some(bv) {
+            let b_enc = std.json.encode(bv)
+            match cur.get_view(key) {
                 .Some(cv) => {
-                    let c_enc = ct_encode(cv)
+                    let c_enc = std.json.encode(cv)
                     if c_enc != b_enc {
                         out.push("${path}: ${key} changed (${b_enc} -> ${c_enc})")
                     }
                 },
                 .None => out.push("${path}: ${key} removed"),
             }
-        } else if ct_obj_field(cur, key) is .Some(cv) {
-            out.push("${path}: ${key} added (${ct_encode(cv)})")
+        } else if cur.get_view(key) is .Some(cv) {
+            out.push("${path}: ${key} added (${std.json.encode(cv)})")
         }
     }
 }
@@ -274,13 +352,13 @@ priv fn ct_diff_schema(
 priv fn ct_find_param(params: std.json.Value, p_in: str, p_name: str) -> Option<std.json.Value> {
     let std.json.Value.List { items } = params else { return .None }
     for i in 0u64..items.len() {
-        let item = items.get(i)
-        let loc = match ct_obj_field(item, "in") {
-            .Some(v) => ct_as_str(v) ?? "",
+        let item = items[i]
+        let loc = match item.get_view("in") {
+            .Some(v) => v.as_str() ?? "",
             .None => "",
         }
-        let name = match ct_obj_field(item, "name") {
-            .Some(v) => ct_as_str(v) ?? "",
+        let name = match item.get_view("name") {
+            .Some(v) => v.as_str() ?? "",
             .None => "",
         }
         if loc == p_in && name == p_name {
@@ -301,17 +379,20 @@ priv fn ct_diff_content(
     let std.json.Value.Object { keys, values } = base_content else { return }
     let n = std.num.min<u64>(keys.len(), values.len())
     for i in 0u64..n {
-        let media_type = keys.get(i).clone()
+        let media_type = keys[i].clone()
         let cur_media: Option<std.json.Value> = match cur_content_opt {
-            .Some(cc) => ct_obj_field(cc, media_type),
+            .Some(cc) => match cc.get_view(media_type) {
+                .Some(v) => .Some(v.to_owned()),
+                .None => .None,
+            },
             .None => .None,
         }
         let .Some(cm) = cur_media else {
             out.push("${label}: media type '${media_type}' removed")
             continue
         }
-        let base_schema_opt = ct_obj_field(values.get(i), "schema")
-        let cur_schema_opt = ct_obj_field(cm, "schema")
+        let base_schema_opt = values[i].get_view("schema")
+        let cur_schema_opt = cm.get_view("schema")
         if base_schema_opt is .Some(bs) {
             match cur_schema_opt {
                 .Some(cs) => {
@@ -322,7 +403,7 @@ priv fn ct_diff_content(
                         "${label} (${media_type})",
                         base_schemas,
                         cur_schemas,
-                        mut visited,
+                        visited,
                         mut out,
                     )
                 },
@@ -340,32 +421,35 @@ priv fn ct_diff_operation(
     cur_schemas: Option<std.json.Value>,
     mut out: Vec<str>,
 ) {
-    let base_sec_empty = match ct_obj_field(base_op, "security") {
-        .Some(std.json.Value.List { items }) => items.len() == 0u64,
-        _ => true,
+    let base_sec_raw = match base_op.get_view("security") {
+        .Some(v) if v is std.json.Value.List { items } && items.len() > 0u64 => std.json.encode(v.to_owned()),
+        _ => "",
     }
-    let cur_sec_empty = match ct_obj_field(cur_op, "security") {
-        .Some(std.json.Value.List { items }) => items.len() == 0u64,
-        _ => true,
+    let cur_sec_raw = match cur_op.get_view("security") {
+        .Some(v) if v is std.json.Value.List { items } && items.len() > 0u64 => std.json.encode(v.to_owned()),
+        _ => "",
     }
-    if base_sec_empty && !cur_sec_empty {
+    if base_sec_raw.is_empty() && !cur_sec_raw.is_empty() {
         out.push("${op_label}: endpoint became protected")
+    } else if !base_sec_raw.is_empty() && !cur_sec_raw.is_empty() && base_sec_raw != cur_sec_raw {
+        out.push("${op_label}: security requirements changed (${base_sec_raw} -> ${cur_sec_raw})")
     }
 
-    if ct_obj_field(base_op, "parameters") is .Some(base_params) {
+    let base_params_opt = base_op.get_view("parameters")
+    let cur_params_opt = cur_op.get_view("parameters")
+    if base_params_opt is .Some(base_params) {
         if base_params is std.json.Value.List { items: pitems } {
-            let cur_params = ct_obj_field(cur_op, "parameters")
             for i in 0u64..pitems.len() {
-                let bp = pitems.get(i)
-                let p_in = match ct_obj_field(bp, "in") {
-                    .Some(v) => ct_as_str(v) ?? "",
+                let bp = pitems[i]
+                let p_in = match bp.get_view("in") {
+                    .Some(v) => v.as_str() ?? "",
                     .None => "",
                 }
-                let p_name = match ct_obj_field(bp, "name") {
-                    .Some(v) => ct_as_str(v) ?? "",
+                let p_name = match bp.get_view("name") {
+                    .Some(v) => v.as_str() ?? "",
                     .None => "",
                 }
-                let cur_p: Option<std.json.Value> = match cur_params {
+                let cur_p: Option<std.json.Value> = match cur_params_opt {
                     .Some(cp) => ct_find_param(cp, p_in, p_name),
                     .None => .None,
                 }
@@ -373,19 +457,19 @@ priv fn ct_diff_operation(
                     out.push("${op_label}: parameter '${p_in}:${p_name}' removed")
                     continue
                 }
-                let base_req = match ct_obj_field(bp, "required") {
-                    .Some(v) => ct_as_bool(v) ?? false,
+                let base_req = match bp.get_view("required") {
+                    .Some(v) => v.as_bool() ?? false,
                     .None => false,
                 }
-                let cur_req = match ct_obj_field(cp, "required") {
-                    .Some(v) => ct_as_bool(v) ?? false,
+                let cur_req = match cp.get_view("required") {
+                    .Some(v) => v.as_bool() ?? false,
                     .None => false,
                 }
                 if !base_req && cur_req {
                     out.push("${op_label}: parameter '${p_in}:${p_name}' became required")
                 }
-                if ct_obj_field(bp, "schema") is .Some(bs) {
-                    if ct_obj_field(cp, "schema") is .Some(cs) {
+                if bp.get_view("schema") is .Some(bs) {
+                    if cp.get_view("schema") is .Some(cs) {
                         let visited: Vec<str> = []
                         ct_diff_schema(
                             bs,
@@ -393,7 +477,7 @@ priv fn ct_diff_operation(
                             "${op_label} param '${p_in}:${p_name}'",
                             base_schemas,
                             cur_schemas,
-                            mut visited,
+                            visited,
                             mut out,
                         )
                     }
@@ -402,53 +486,105 @@ priv fn ct_diff_operation(
         }
     }
 
-    if ct_obj_field(base_op, "requestBody") is .Some(base_rb) {
-        match ct_obj_field(cur_op, "requestBody") {
-            .None => out.push("${op_label}: requestBody removed"),
-            .Some(cur_rb) => {
-                let base_req = match ct_obj_field(base_rb, "required") {
-                    .Some(v) => ct_as_bool(v) ?? false,
-                    .None => false,
-                }
-                let cur_req = match ct_obj_field(cur_rb, "required") {
-                    .Some(v) => ct_as_bool(v) ?? false,
-                    .None => false,
-                }
-                if !base_req && cur_req {
-                    out.push("${op_label}: requestBody became required")
-                }
-                if ct_obj_field(base_rb, "content") is .Some(bc) {
-                    ct_diff_content(
-                        bc,
-                        ct_obj_field(cur_rb, "content"),
-                        "${op_label} requestBody",
-                        base_schemas,
-                        cur_schemas,
-                        mut out,
-                    )
-                }
-            },
+    if cur_params_opt is .Some(std.json.Value.List { items: citems }) {
+        for i in 0u64..citems.len() {
+            let cp = citems[i]
+            let cur_req = match cp.get_view("required") {
+                .Some(v) => v.as_bool() ?? false,
+                .None => false,
+            }
+            if !cur_req {
+                continue
+            }
+            let p_in = match cp.get_view("in") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            let p_name = match cp.get_view("name") {
+                .Some(v) => v.as_str() ?? "",
+                .None => "",
+            }
+            let existed = match base_params_opt {
+                .Some(bp) => ct_find_param(bp, p_in, p_name).is_some(),
+                .None => false,
+            }
+            if !existed {
+                out.push("${op_label}: new required parameter '${p_in}:${p_name}' added")
+            }
         }
     }
 
-    if ct_obj_field(base_op, "responses") is .Some(base_resps) {
+    match base_op.get_view("requestBody") {
+        .Some(base_rb) => {
+            match cur_op.get_view("requestBody") {
+                .None => out.push("${op_label}: requestBody removed"),
+                .Some(cur_rb) => {
+                    let base_req = match base_rb.get_view("required") {
+                        .Some(v) => v.as_bool() ?? false,
+                        .None => false,
+                    }
+                    let cur_req = match cur_rb.get_view("required") {
+                        .Some(v) => v.as_bool() ?? false,
+                        .None => false,
+                    }
+                    if !base_req && cur_req {
+                        out.push("${op_label}: requestBody became required")
+                    }
+                    if base_rb.get_view("content") is .Some(bc) {
+                        let cur_content_opt: Option<std.json.Value> = match cur_rb.get_view("content") {
+                            .Some(cc) => .Some(cc.to_owned()),
+                            .None => .None,
+                        }
+                        ct_diff_content(
+                            bc,
+                            cur_content_opt,
+                            "${op_label} requestBody",
+                            base_schemas,
+                            cur_schemas,
+                            mut out,
+                        )
+                    }
+                },
+            }
+        },
+        .None => {
+            if cur_op.get_view("requestBody") is .Some(cur_rb) {
+                let cur_req = match cur_rb.get_view("required") {
+                    .Some(v) => v.as_bool() ?? false,
+                    .None => false,
+                }
+                if cur_req {
+                    out.push("${op_label}: new required requestBody added")
+                }
+            }
+        },
+    }
+
+    if base_op.get_view("responses") is .Some(base_resps) {
         if base_resps is std.json.Value.Object { keys: rkeys, values: rvals } {
-            let cur_resps = ct_obj_field(cur_op, "responses")
+            let cur_resps = cur_op.get_view("responses")
             let n = std.num.min<u64>(rkeys.len(), rvals.len())
             for i in 0u64..n {
-                let status = rkeys.get(i).clone()
+                let status = rkeys[i].clone()
                 let cur_resp: Option<std.json.Value> = match cur_resps {
-                    .Some(cr) => ct_obj_field(cr, status),
+                    .Some(cr) => match cr.get_view(status) {
+                        .Some(v) => .Some(v.to_owned()),
+                        .None => .None,
+                    },
                     .None => .None,
                 }
                 let .Some(cr) = cur_resp else {
                     out.push("${op_label}: response '${status}' removed")
                     continue
                 }
-                if ct_obj_field(rvals.get(i), "content") is .Some(bc) {
+                if rvals[i].get_view("content") is .Some(bc) {
+                    let cur_content_opt: Option<std.json.Value> = match cr.get_view("content") {
+                        .Some(cc) => .Some(cc.to_owned()),
+                        .None => .None,
+                    }
                     ct_diff_content(
                         bc,
-                        ct_obj_field(cr, "content"),
+                        cur_content_opt,
                         "${op_label} response ${status}",
                         base_schemas,
                         cur_schemas,
@@ -483,28 +619,31 @@ pub fn check_openapi_contract(baseline_json: str, current_json: str) -> Contract
     let base_schemas = ct_schemas_map(base_doc)
     let cur_schemas = ct_schemas_map(cur_doc)
 
-    if ct_obj_field(base_doc, "paths") is .Some(base_paths) {
+    if base_doc.get_view("paths") is .Some(base_paths) {
         if base_paths is std.json.Value.Object { keys: pkeys, values: pvals } {
-            let cur_paths = ct_obj_field(cur_doc, "paths")
+            let cur_paths = cur_doc.get_view("paths")
             let n = std.num.min<u64>(pkeys.len(), pvals.len())
             for i in 0u64..n {
-                let path = pkeys.get(i).clone()
+                let path = pkeys[i].clone()
                 let cur_item: Option<std.json.Value> = match cur_paths {
-                    .Some(cp) => ct_obj_field(cp, path),
+                    .Some(cp) => match cp.get_view(path) {
+                        .Some(v) => .Some(v.to_owned()),
+                        .None => .None,
+                    },
                     .None => .None,
                 }
                 let .Some(ci) = cur_item else {
                     changes.push("path '${path}' removed")
                     continue
                 }
-                if pvals.get(i) is std.json.Value.Object { keys: mkeys, values: mvals } {
+                if pvals[i] is std.json.Value.Object { keys: mkeys, values: mvals } {
                     let mn = std.num.min<u64>(mkeys.len(), mvals.len())
                     for j in 0u64..mn {
-                        let method = mkeys.get(j).clone()
+                        let method = mkeys[j].clone()
                         let op_label = "${std.text.upper(method)} ${path}"
-                        match ct_obj_field(ci, method) {
+                        match ci.get_view(method) {
                             .Some(cur_op) => ct_diff_operation(
-                                mvals.get(j).clone(),
+                                mvals[j],
                                 cur_op,
                                 op_label,
                                 base_schemas,
@@ -523,21 +662,24 @@ pub fn check_openapi_contract(baseline_json: str, current_json: str) -> Contract
         if bs_obj is std.json.Value.Object { keys: skeys, values: svals } {
             let sn = std.num.min<u64>(skeys.len(), svals.len())
             for i in 0u64..sn {
-                let sname = skeys.get(i).clone()
+                let sname = skeys[i].clone()
                 let cur_schema: Option<std.json.Value> = match cur_schemas {
-                    .Some(cs) => ct_obj_field(cs, sname),
+                    .Some(cs) => match cs.get_view(sname) {
+                        .Some(v) => .Some(v.to_owned()),
+                        .None => .None,
+                    },
                     .None => .None,
                 }
                 match cur_schema {
                     .Some(cs) => {
                         let visited: Vec<str> = []
                         ct_diff_schema(
-                            svals.get(i).clone(),
+                            svals[i],
                             cs,
                             "schema.${sname}",
                             base_schemas,
                             cur_schemas,
-                            mut visited,
+                            visited,
                             mut changes,
                         )
                     },

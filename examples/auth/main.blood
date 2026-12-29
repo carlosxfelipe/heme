@@ -69,6 +69,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
             CurrentAuthUserMemory,
             AuthApiLive,
             AuthApi.Http.App,
+            AuthSessionContextApp,
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.static.StaticFilesApp(admin_cfg),

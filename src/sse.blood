@@ -3,8 +3,8 @@
 namespace heme
 
 /// Buffered WHATWG §9.2.6 Server-Sent Events builder producing `text/event-stream`
-/// `http.Response` values (for `@derive(http.Api)` / `http.App` handlers) or raw bytes
-/// (for `http.StreamApp`).
+/// `http.Response` values (for `@derive(http.Api)` / `http.App` handlers). For live
+/// `http.StreamApp` handlers, use [[sse_write_json]] with `http.SseWriter`.
 pub struct SseStream {
     priv buf: std.bytes.Bytes
     priv extra_headers: Vec<HttpHeader>
@@ -15,40 +15,25 @@ pub fn SseStream.new() -> SseStream {
     SseStream { buf: std.bytes.Bytes.new(), extra_headers: [] }
 }
 
-/// Appends an unnamed `data:` event to `s`.
-pub fn SseStream.push_data(mut s: SseStream, data: str) {
-    http.write_sse_event(mut s.buf, .None, .None, data, .None)
+/// Appends an SSE event (`event` empty for unnamed `data:`, `id` empty to omit `id:`) to `s`.
+pub fn SseStream.push_event(mut s: SseStream, event: str, data: str, id: str = "") {
+    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
+    let id_opt: Option<str> = if id.is_empty() { .None } else { .Some(id.clone()) }
+    http.write_sse_event(mut s.buf, ev, id_opt, data, .None)
 }
 
-/// Appends a named event with `data` to `s`.
-pub fn SseStream.push_event(mut s: SseStream, event: str, data: str) {
+/// Appends an SSE event (`event` empty for unnamed `data:`, `id` empty to omit `id:`) whose
+/// `data:` payload is `value` serialized as JSON.
+pub fn SseStream.push_json<T: std.Json>(mut s: SseStream, event: str, value: T, id: str = "") {
     let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
-    http.write_sse_event(mut s.buf, ev, .None, data, .None)
-}
-
-/// Appends a named event with `id` and `data` to `s`.
-pub fn SseStream.push_event_with_id(mut s: SseStream, id: str, event: str, data: str) {
-    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
-    http.write_sse_event(mut s.buf, ev, .Some(id.clone()), data, .None)
-}
-
-/// Appends a named event whose `data:` payload is `value` serialized as JSON.
-pub fn SseStream.push_json<T: std.Json>(mut s: SseStream, event: str, value: T) {
-    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
-    http.write_sse_event(mut s.buf, ev, .None, std.json.encode(value), .None)
-}
-
-/// Appends a named JSON event with an explicit SSE `id`.
-pub fn SseStream.push_json_with_id<T: std.Json>(mut s: SseStream, id: str, event: str, value: T) {
-    let ev: Option<str> = if event.is_empty() { .None } else { .Some(event.clone()) }
-    http.write_sse_event(mut s.buf, ev, .Some(id.clone()), std.json.encode(value), .None)
+    let id_opt: Option<str> = if id.is_empty() { .None } else { .Some(id.clone()) }
+    http.write_sse_event(mut s.buf, ev, id_opt, std.json.encode(value), .None)
 }
 
 /// Appends an SSE `retry:` directive frame (in milliseconds).
 pub fn SseStream.push_retry(mut s: SseStream, retry_ms: u64) {
-    let ms_txt = "${retry_ms}"
     s.buf.push_str("retry: ")
-    s.buf.push_str(ms_txt)
+    s.buf.push_u64(retry_ms)
     s.buf.push_str("\n\n")
 }
 
@@ -65,18 +50,16 @@ pub fn SseStream.push_comment(mut s: SseStream, text: str) {
 
 /// Attaches an extra HTTP response header onto the SSE response.
 pub fn SseStream.with_header(move s: SseStream, name: str, value: str) -> SseStream {
-    s.extra_headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    let clean_name = sanitize_header_name(name)
+    if !clean_name.is_empty() {
+        s.extra_headers.push(HttpHeader { name: clean_name, value: sanitize_header_value(value) })
+    }
     s
 }
 
 /// Borrows the current encoded SSE wire bytes.
 pub fn SseStream.as_bytes(s: SseStream) -> [u8] from { s } {
     s.buf.view_of()
-}
-
-/// Consumes `s` and returns its encoded SSE wire bytes.
-pub fn SseStream.into_bytes(move s: SseStream) -> std.bytes.Bytes {
-    s.buf
 }
 
 /// Consumes `s` and builds a `200 OK` `text/event-stream` `http.Response`
@@ -161,7 +144,10 @@ pub fn ChunkStream.with_status(move s: ChunkStream, status: u16) -> ChunkStream 
 
 /// Adds an HTTP response header to `s`.
 pub fn ChunkStream.with_header(move s: ChunkStream, name: str, value: str) -> ChunkStream {
-    s.extra_headers.push(HttpHeader { name: name.clone(), value: value.clone() })
+    let clean_name = sanitize_header_name(name)
+    if !clean_name.is_empty() {
+        s.extra_headers.push(HttpHeader { name: clean_name, value: sanitize_header_value(value) })
+    }
     s
 }
 
@@ -190,11 +176,6 @@ pub fn ChunkStream.write_json_line<T: std.Json>(mut s: ChunkStream, value: T) {
 /// Borrows the current accumulated bytes of `s`.
 pub fn ChunkStream.as_bytes(s: ChunkStream) -> [u8] from { s } {
     s.buf.view_of()
-}
-
-/// Consumes `s` and returns its underlying `Bytes` buffer.
-pub fn ChunkStream.into_bytes(move s: ChunkStream) -> std.bytes.Bytes {
-    s.buf
 }
 
 /// Consumes `s` and builds an `http.Response` preserving exact binary or NDJSON bytes.

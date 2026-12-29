@@ -92,3 +92,51 @@ test "Multipart returns 422 ValidationError on malformed input and integrates vi
         assert missing_req.status == 422u16
     }
 }
+
+test "Multipart enforces strict boundary lines, quoted semicolon filenames, and exact media type" {
+    let body = "--bnd\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a;b.txt\"\r\nContent-Type: text/plain\r\n\r\ninline--bndsuffix\r\n--bnd--\r\n"
+    let parsed = Multipart.parse("multipart/form-data; boundary=bnd", std.bytes.of_str(body))?
+    let f = parsed.file("doc")
+    assert f is .Some(_)
+    if f is .Some(part) {
+        assert part.filename == .Some("a;b.txt")
+        assert part.text_strict()? == "inline--bndsuffix"
+    }
+
+    assert (try Multipart.parse("application/json; note=\"multipart/form-data; boundary=bnd\"", std.bytes.of_str(body))) is .Err(http.Answered { .. })
+}
+
+priv const RAW_MP_ROUTE: u32 = 9101u32
+
+priv layer RawMultipartApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/raw-upload", RAW_MP_ROUTE)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let parsed = try {
+            Multipart.from_request(req)?
+        } catch {
+            http.Answered { answer } => return answer,
+        }
+        let title = try {
+            parsed.require_field("title")?
+        } catch {
+            http.Answered { answer } => return answer,
+        }
+        http.Response.text(200u16, move title)
+    }
+}
+
+test "Multipart.from_request parses request directly and fails 422 when Content-Type is missing" {
+    let mp_body = "--mp\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nDirect\r\n--mp--\r\n"
+    provide { RawMultipartApp } {
+        let missing_ct = http.call(.Post, "/raw-upload", "", mp_body)
+        assert missing_ct.status == 422u16
+        assert std.text.from_utf8_slice(missing_ct.body.as_bytes())?.contains("Content-Type")
+
+        let ok = http.call(.Post, "/raw-upload", "Content-Type: multipart/form-data; boundary=mp\r\n", mp_body)
+        assert ok.status == 200u16
+        assert std.text.from_utf8_slice(ok.body.as_bytes())? == "Direct"
+    }
+}

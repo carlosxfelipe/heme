@@ -167,15 +167,23 @@ priv fn parse_byte_range(header_val: str, total_len: u64) -> RangeOutcome {
         return .Unsatisfiable
     }
     if left.is_empty() {
-        let suffix = (try std.num.parse_u64(right)).ok() ?? 0u64
+        let suffix: u64 = try {
+            std.num.parse_u64(right)?
+        } catch {
+            std.Overflow => total_len,
+            std.Malformed { .. } => return .Ignore,
+        }
         if suffix == 0u64 {
             return .Unsatisfiable
         }
         let start = if suffix >= total_len { 0u64 } else { total_len - suffix }
         return .Slice { start, end_incl: total_len - 1u64 }
     }
-    let .Some(start) = (try std.num.parse_u64(left)).ok() else {
-        return .Unsatisfiable
+    let start: u64 = try {
+        std.num.parse_u64(left)?
+    } catch {
+        std.Overflow => return .Unsatisfiable,
+        std.Malformed { .. } => return .Ignore,
     }
     if start >= total_len {
         return .Unsatisfiable
@@ -183,8 +191,11 @@ priv fn parse_byte_range(header_val: str, total_len: u64) -> RangeOutcome {
     if right.is_empty() {
         return .Slice { start, end_incl: total_len - 1u64 }
     }
-    let .Some(raw_end) = (try std.num.parse_u64(right)).ok() else {
-        return .Unsatisfiable
+    let raw_end: u64 = try {
+        std.num.parse_u64(right)?
+    } catch {
+        std.Overflow => total_len - 1u64,
+        std.Malformed { .. } => return .Ignore,
     }
     if raw_end < start {
         return .Unsatisfiable
@@ -240,8 +251,8 @@ pub fn serve_file(req: http.Request, config: Config) -> Option<http.Response>
         return .Some(heme.HttpException { status: 400u16, detail: "Invalid static path" }.to_response())
     }
     let st = (try std.sys.Fs.stat(candidate)).ok()?
-    let resolved_path = match st.kind {
-        .File => candidate,
+    let (resolved_path, file_stat) = match st.kind {
+        .File => (candidate, st),
         .Dir => {
             let .Some(index_name) = config.index_file.clone() else {
                 return .None
@@ -253,11 +264,10 @@ pub fn serve_file(req: http.Request, config: Config) -> Option<http.Response>
             if !(idx_st.kind is .File) {
                 return .None
             }
-            idx_path
+            (idx_path, idx_st)
         },
         .Symlink | .Other => return .None,
     }
-    let file_stat = (try std.sys.Fs.stat(resolved_path)).ok()?
     if file_stat.len > config.max_file_bytes {
         return .Some(
             heme.HttpException { status: 413u16, detail: "Static file exceeds max_file_bytes" }.to_response()
@@ -267,7 +277,8 @@ pub fn serve_file(req: http.Request, config: Config) -> Option<http.Response>
     if (try std.sys.Fs.resolve(config.root_dir)).ok() is .Some(real_root) {
         if (try std.sys.Fs.resolve(resolved_path)).ok() is .Some(real_file) {
             let norm_root = normalize_root(real_root)
-            if real_file != norm_root && !real_file.starts_with("${norm_root}/") {
+            let root_prefix = if norm_root == "/" { "/" } else { "${norm_root}/" }
+            if real_file != norm_root && !real_file.starts_with(root_prefix) {
                 return .None
             }
         }
@@ -322,10 +333,7 @@ pub fn serve_file(req: http.Request, config: Config) -> Option<http.Response>
                         )
                     },
                     .Slice { start, end_incl } => {
-                        let slice_vec: Vec<u8> = []
-                        for i in start..(end_incl + 1u64) {
-                            slice_vec.push(bytes[i])
-                        }
+                        let slice_vec = bytes.slice(start, end_incl + 1u64)
                         let slice_len = slice_vec.len()
                         let partial = http.Response {
                             status: 206u16,

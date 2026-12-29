@@ -132,7 +132,7 @@
     .getElementById("btn-login")
     .addEventListener("click", async function () {
       var nickname =
-        (document.getElementById("id_nickname").value || "").trim() || "alice";
+        (document.getElementById("id_nickname").value || "").trim();
       var res = await fetch("/session/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

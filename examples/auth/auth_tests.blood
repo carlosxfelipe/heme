@@ -133,6 +133,7 @@ test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request
             CurrentAuthUserMemory,
             AuthApiLive,
             AuthApi.Http.App,
+            AuthSessionContextApp,
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
@@ -199,6 +200,7 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             CurrentAuthUserMemory,
             AuthApiLive,
             AuthApi.Http.App,
+            AuthSessionContextApp,
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
@@ -387,6 +389,7 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
             CurrentAuthUserMemory,
             AuthApiLive,
             AuthApi.Http.App,
+            AuthSessionContextApp,
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
@@ -582,6 +585,7 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             CurrentAuthUserMemory,
             AuthApiLive,
             AuthApi.Http.App,
+            AuthSessionContextApp,
             JwtAuthGuard,
             heme.AuthGuardApp,
             heme.static.StaticFilesApp(admin_cfg),
@@ -638,7 +642,146 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             let act_body = act.text()?
             assert act_body.contains("\"tokens\":[")
             assert act_body.contains("\"otps\":[")
-            assert act_body.contains("\"status\":\"active\"")
+            assert act_body.contains("\"status\":\"Active\"")
+        }
+    }
+}
+
+test "Auth contract stability, expired JWTs, OTP lockout, staff RBAC guard, and 422 edge inputs" {
+    provide { std.sys.Host } {
+        let spec = auth_openapi_json()
+        assert spec.contains("\"enum\":[\"Active\",\"Used\",\"Expired\",\"Locked\"]")
+        assert spec.contains("\"#/components/schemas/ApiErrorBody\"")
+        assert !spec.contains("\"name\":\"Authorization\"")
+
+        let contract = heme.check_openapi_contract(spec, spec)
+        assert contract.compatible
+
+        let broken_spec = spec.replace("\"/api/v1/auth/me\"", "\"/api/v1/auth/removed\"")
+        let drift = heme.check_openapi_contract(spec, broken_spec)
+        assert !drift.compatible
+
+        let pw_cfg = fast_test_pw_cfg()
+        let dummy = hash_password("dummy-password", pw_cfg)?
+        let jwt_cfg = JwtConfig { secret: "test-secret-must-be-at-least-32-bytes" }
+        let inbox = new_inbox_box()
+        defer close_inbox_box(move inbox)
+        let super_hash = hash_password("SuperPass#2026", pw_cfg)?
+        let staff_hash = hash_password("StaffPass#2026", pw_cfg)?
+        let user_hash = hash_password("MemberPass#2026", pw_cfg)?
+        let db = make_test_db()?
+        let inbox_layer = inbox.share()
+
+        provide {
+            AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
+            SqliteAuthStore(move db),
+            MemoryMailer(move inbox_layer),
+            heme.CurrentPrincipalMemory,
+            CurrentAuthUserMemory,
+            AuthApiLive,
+            AuthApi.Http.App,
+            AuthSessionContextApp,
+            JwtAuthGuard,
+            heme.AuthGuardApp,
+            heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
+        } {
+            let now = now_unix_s()
+            let super_user = AuthStore.create_user("super-1", "super@example.com", super_hash, "Super", .None, true, true, now)?
+            let staff_user = AuthStore.create_user("staff-1", "staff@example.com", staff_hash, "Staff", .None, true, false, now)?
+            let member = AuthStore.create_user("user-2", "user2@example.com", user_hash, "Member", .None, false, false, now)?
+
+            let anon = heme.TestClient.with_json()
+
+            // Expired access & refresh JWTs fail 401
+            let exp_cfg = JwtConfig {
+                secret: jwt_cfg.secret.clone(),
+                access_ttl_s: -10i64,
+                refresh_ttl_s: -10i64,
+                issuer: jwt_cfg.issuer.clone(),
+            }
+            let exp_pair = issue_token_pair(exp_cfg, member.id, member.email)?
+            let exp_client = heme.TestClient.with_bearer(exp_pair.access)
+            assert exp_client.get("/api/v1/auth/me").status == 401u16
+            assert anon.post("/api/v1/token/verify", "{\"token\":\"${exp_pair.access}\"}").status == 401u16
+            assert anon.post("/api/v1/auth/refresh", "{\"refresh\":\"${exp_pair.refresh}\"}").status == 401u16
+
+            // Staff login: non-superuser staff can edit self name, cannot escalate or touch superuser
+            let staff_login = anon.post(
+                "/api/v1/token/pair",
+                "{\"email\":\"staff@example.com\",\"password\":\"StaffPass#2026\"}",
+            )
+            assert staff_login.status == 200u16
+            let staff_tok = staff_login.json<TokenPairOut>()?.access
+            let staff_client = heme.TestClient.with_bearer(staff_tok)
+            staff_client.set_header("Content-Type", "application/json")
+
+            let staff_self = staff_client.patch(
+                "/api/v1/admin/users/${staff_user.id}",
+                "{\"name\":\"Staff Renamed\",\"is_active\":true,\"is_staff\":true,\"is_superuser\":false}",
+            )
+            assert staff_self.status == 200u16
+            assert staff_self.text()?.contains("Staff Renamed")
+
+            assert staff_client.patch(
+                "/api/v1/admin/users/${staff_user.id}",
+                "{\"is_superuser\":true}",
+            ).status == 403u16
+            assert staff_client.patch(
+                "/api/v1/admin/users/${super_user.id}",
+                "{\"is_active\":false}",
+            ).status == 403u16
+            assert staff_client.post(
+                "/api/v1/admin/users/${super_user.id}/reset-password",
+                "{\"new_password\":\"HackSuper#2026\",\"revoke_sessions\":true}",
+            ).status == 403u16
+            assert staff_client.post("/api/v1/admin/users/${super_user.id}/revoke-sessions").status == 403u16
+            assert staff_client.delete("/api/v1/admin/users/${super_user.id}").status == 403u16
+
+            // 422 checks on UpdateMeIn name & multi-byte UTF-8 birth_date (no utf8_boundary trap)
+            let member_login = anon.post(
+                "/api/v1/token/pair",
+                "{\"email\":\"user2@example.com\",\"password\":\"MemberPass#2026\"}",
+            )
+            let member_tok = member_login.json<TokenPairOut>()?.access
+            let member_client = heme.TestClient.with_bearer(member_tok)
+            member_client.set_header("Content-Type", "application/json")
+
+            assert member_client.patch("/api/v1/auth/me", "{\"name\":\"\"}").status == 422u16
+            assert member_client.patch("/api/v1/auth/me", "{\"name\":\"   \"}").status == 422u16
+            assert member_client.patch("/api/v1/auth/me", "{\"birth_date\":\"aéé12345\"}").status == 422u16
+
+            // CurrentAuthUser cleared after handler completes
+            assert CurrentAuthUser.get() is .None
+
+            // OTP 5-attempt lockout & Locked activity status
+            assert anon.post("/api/v1/auth/forgot-password", "{\"email\":\"user2@example.com\"}").status == 200u16
+            let otp_code: str = std.sync.Shared.with_mutex(inbox, { list => list[0u64].otp.clone() })
+            for _ in 0u64..5u64 {
+                let fail_attempt = anon.post(
+                    "/api/v1/auth/reset-password",
+                    "{\"email\":\"user2@example.com\",\"otp\":\"000000\",\"new_password\":\"ResetLock#2026\"}",
+                )
+                assert fail_attempt.status == 400u16
+            }
+            let locked_attempt = anon.post(
+                "/api/v1/auth/reset-password",
+                "{\"email\":\"user2@example.com\",\"otp\":\"${otp_code}\",\"new_password\":\"ResetLock#2026\"}",
+            )
+            assert locked_attempt.status == 400u16
+            assert locked_attempt.text()?.contains("OTP_ATTEMPTS_EXCEEDED")
+
+            let act_locked = staff_client.get("/api/v1/admin/users/${member.id}/activity")
+            assert act_locked.status == 200u16
+            assert act_locked.text()?.contains("\"status\":\"Locked\"")
+
+            // Inactive user cannot verify token or reset password via OTP
+            let _ = staff_client.patch("/api/v1/admin/users/${member.id}", "{\"is_active\":false}")
+            assert anon.post("/api/v1/token/verify", "{\"token\":\"${member_tok}\"}").status == 401u16
+            let inactive_reset = anon.post(
+                "/api/v1/auth/reset-password",
+                "{\"email\":\"user2@example.com\",\"otp\":\"${otp_code}\",\"new_password\":\"ResetLock#2026\"}",
+            )
+            assert inactive_reset.status == 401u16
         }
     }
 }

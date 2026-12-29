@@ -56,6 +56,11 @@ test "TodosApi CRUD and validation via typed client over Call.Loopback" {
 test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around TodosApi" {
     let spec = todos_openapi_json()
     let opts = heme.DocsOptions {
+        cors: .Some(http.CorsConfig {
+            allow_origins: ["*"],
+            allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+            allow_headers: "Content-Type, Authorization",
+        }),
         scalar: heme.ScalarConfig {
             title: "Heme — Todos API",
             theme: .Fastify,
@@ -168,5 +173,33 @@ test "Todos StaticFilesApp serves /app assets (MemFs) and TodosRootRedirectApp r
 
         let trav = client.get("/app/%2e%2e/secret")
         assert trav.status == 400u16
+    }
+}
+
+test "Todos HTTP error paths (404, 422 blank title on create/patch) and done filter" {
+    provide { TodosInMemory, TodosApi.Http.App } {
+        let client = heme.TestClient.with_json()
+
+        // Filter by ?done=true
+        let done_only = client.get("/todos?done=true")
+        assert done_only.status == 200u16
+        let done_items = done_only.json<Vec<Todo>>()?
+        assert done_items.len() == 1u64
+        assert done_items[0u64].done
+
+        // 404 across GET, PUT, PATCH, DELETE for missing ID
+        assert client.get("/todos/999").status == 404u16
+        assert client.put("/todos/999", "{\"title\":\"Updated\",\"priority\":\"Normal\",\"done\":false}").status == 404u16
+        assert client.patch("/todos/999", "{\"done\":true}").status == 404u16
+        assert client.delete("/todos/999").status == 404u16
+
+        // 422 whitespace-only title rejected on both POST and PATCH
+        let blank_create = client.post("/todos", "{\"title\":\"   \"}")
+        assert blank_create.status == 422u16
+        assert blank_create.text()?.contains("Title is required")
+
+        let blank_patch = client.patch("/todos/1", "{\"title\":\"   \"}")
+        assert blank_patch.status == 422u16
+        assert blank_patch.text()?.contains("Title is required")
     }
 }
