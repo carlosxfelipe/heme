@@ -72,7 +72,7 @@ pub fn validate_password(password: str) fails { SecurityError } {
 }
 
 /// Hashes a plaintext password or OTP secret using Argon2id and CSPRNG salt.
-pub fn hash_password(plain: str, cfg: PasswordConfig = PasswordConfig.production()) -> str
+pub fn hash_password(plain: str, config: PasswordConfig = PasswordConfig.production()) -> str
     needs { std.sys.Random } fails { SecurityError } {
     let salt: Vec<u8> = try {
         std.sys.Random.bytes(ARGON_SALT_LEN)?
@@ -81,13 +81,13 @@ pub fn hash_password(plain: str, cfg: PasswordConfig = PasswordConfig.production
     }
     let pw_bytes = std.bytes.of_str(plain)
     let digest: Vec<u8> = try {
-        std.crypto.argon2id(pw_bytes, salt, cfg.mem_kib, cfg.iterations, cfg.parallelism, ARGON_KEY_LEN)?
+        std.crypto.argon2id(pw_bytes, salt, config.mem_kib, config.iterations, config.parallelism, ARGON_KEY_LEN)?
     } catch {
         _ => fail SecurityError.CryptoFailed { detail: "argon2id failed" },
     }
     let b64_salt = std.enc.base64_str(salt, .StandardNoPad)
     let b64_hash = std.enc.base64_str(digest, .StandardNoPad)
-    "$$argon2id$$v=19$$m=${cfg.mem_kib},t=${cfg.iterations},p=${cfg.parallelism}$$${b64_salt}$$${b64_hash}"
+    "$$argon2id$$v=19$$m=${config.mem_kib},t=${config.iterations},p=${config.parallelism}$$${b64_salt}$$${b64_hash}"
 }
 
 priv fn parse_argon_u32_param(part: str, prefix: str) -> u32 fails { SecurityError } {
@@ -272,22 +272,22 @@ pub struct JwtConfig {
     pub issuer: str = JWT_ISSUER
 }
 
-pub fn issue_token_pair(cfg: JwtConfig, user_id: str, email: str) -> TokenPair
+pub fn issue_token_pair(config: JwtConfig, user_id: str, email: str) -> TokenPair
     needs { std.sys.Clock, std.sys.Random } fails { SecurityError } {
     let sk = try {
-        jwt.SigningKey.hs256(std.bytes.of_str(cfg.secret))?
+        jwt.SigningKey.hs256(std.bytes.of_str(config.secret))?
     } catch {
         _ => fail SecurityError.CryptoFailed { detail: "invalid jwt signing key" },
     }
     let now = now_unix_s()
     let access_jti = generate_uuid_v4()?
     let refresh_jti = generate_uuid_v4()?
-    let refresh_exp = now + cfg.refresh_ttl_s
+    let refresh_exp = now + config.refresh_ttl_s
 
     let access_claims = AuthClaims {
-        iss: cfg.issuer.clone(),
+        iss: config.issuer.clone(),
         sub: user_id.clone(),
-        exp: now + cfg.access_ttl_s,
+        exp: now + config.access_ttl_s,
         iat: now,
         jti: access_jti,
         user_id: user_id.clone(),
@@ -295,7 +295,7 @@ pub fn issue_token_pair(cfg: JwtConfig, user_id: str, email: str) -> TokenPair
         token_type: "access",
     }
     let refresh_claims = AuthClaims {
-        iss: cfg.issuer.clone(),
+        iss: config.issuer.clone(),
         sub: user_id.clone(),
         exp: refresh_exp,
         iat: now,
@@ -325,10 +325,10 @@ pub fn issue_token_pair(cfg: JwtConfig, user_id: str, email: str) -> TokenPair
     }
 }
 
-pub fn verify_any_token(cfg: JwtConfig, token: str) -> AuthClaims
+pub fn verify_any_token(config: JwtConfig, token: str) -> AuthClaims
     needs { std.sys.Clock } fails { SecurityError } {
     let vk = try {
-        jwt.VerifyingKey.hs256(std.bytes.of_str(cfg.secret))?
+        jwt.VerifyingKey.hs256(std.bytes.of_str(config.secret))?
     } catch {
         _ => fail SecurityError.InvalidToken,
     }
@@ -340,7 +340,7 @@ pub fn verify_any_token(cfg: JwtConfig, token: str) -> AuthClaims
         require_iss: true,
         require_sub: true,
         require_jti: true,
-        issuer: .Some(cfg.issuer.clone()),
+        issuer: .Some(config.issuer.clone()),
     }
     let verified = try {
         jwt.verify_typed<AuthClaims>(token, vk, policy)?
@@ -350,18 +350,18 @@ pub fn verify_any_token(cfg: JwtConfig, token: str) -> AuthClaims
     verified.payload
 }
 
-pub fn parse_access_token(cfg: JwtConfig, token: str) -> AuthClaims
+pub fn parse_access_token(config: JwtConfig, token: str) -> AuthClaims
     needs { std.sys.Clock } fails { SecurityError } {
-    let claims = verify_any_token(cfg, token)?
+    let claims = verify_any_token(config, token)?
     if claims.token_type != "access" || claims.user_id.is_empty() {
         fail SecurityError.InvalidToken
     }
     claims
 }
 
-pub fn parse_refresh_token(cfg: JwtConfig, token: str) -> AuthClaims
+pub fn parse_refresh_token(config: JwtConfig, token: str) -> AuthClaims
     needs { std.sys.Clock } fails { SecurityError } {
-    let claims = verify_any_token(cfg, token)?
+    let claims = verify_any_token(config, token)?
     if claims.token_type != "refresh" || claims.jti.is_empty() || claims.user_id.is_empty() {
         fail SecurityError.InvalidToken
     }

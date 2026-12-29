@@ -536,6 +536,9 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         if f.private {
             continue
         }
+        if f.may_borrow {
+            fail dv_refuse(f.name, "`Validate` cannot be derived on structs with borrowed view fields")
+        }
         let has_req = std.meta.attr_bool(f.attrs, "required")?
         let has_non_empty = std.meta.attr_bool(f.attrs, "non_empty")?
         let has_min_len = std.meta.has_attr(f.attrs, "min_len")?

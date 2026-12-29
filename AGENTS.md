@@ -1,11 +1,11 @@
 # AGENTS.md
 
-This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](https://blood-lang.org) (`0.0.25`) with compile-time OpenAPI 3.1.0 schemas and Scalar docs.
+This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](https://blood-lang.org) (`0.0.26`) with compile-time OpenAPI 3.1.0 schemas and Scalar docs.
 
 ## Read before a change
 
 - [README.md](README.md): project overview, workspace structure, and benchmark methodology.
-- `blood guide`, `blood guide std`, and `blood show <sym>`: Blood is pre-alpha (`0.0.25`), so verify signatures and rules locally instead of relying on memory.
+- `blood guide`, `blood guide std`, and `blood show <sym>`: Blood is pre-alpha (`0.0.26`), so verify signatures and rules locally instead of relying on memory.
 
 ## Where things are
 

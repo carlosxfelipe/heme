@@ -470,7 +470,7 @@ priv fn oapi_build_operation(
 /// Generates a full OpenAPI 3.1.0 JSON string from `contract`, `reg`, and optional `docs`.
 pub fn generate_openapi(
     contract: http.ApiContract,
-    cfg: OpenApiConfig,
+    config: OpenApiConfig,
     reg: SchemaRegistry,
     docs: [OperationDoc] = [],
 ) -> str {
@@ -478,19 +478,19 @@ pub fn generate_openapi(
     root.push("openapi", oapi_str("3.1.0"))
 
     let info = std.json.object()
-    info.push("title", oapi_str(cfg.title))
-    info.push("version", oapi_str(cfg.version))
-    let info_desc = if !cfg.description.is_empty() { cfg.description } else { contract.summary }
+    info.push("title", oapi_str(config.title))
+    info.push("version", oapi_str(config.version))
+    let info_desc = if !config.description.is_empty() { config.description } else { contract.summary }
     if !info_desc.is_empty() {
         info.push("description", oapi_str(info_desc))
     }
     root.push("info", std.json.ObjectBuilder.finish(move info))
 
-    if !cfg.server_url.is_empty() {
+    if !config.server_url.is_empty() {
         let srv = std.json.object()
-        srv.push("url", oapi_str(cfg.server_url))
-        if !cfg.server_description.is_empty() {
-            srv.push("description", oapi_str(cfg.server_description))
+        srv.push("url", oapi_str(config.server_url))
+        if !config.server_description.is_empty() {
+            srv.push("description", oapi_str(config.server_description))
         }
         let srv_list: Vec<std.json.Value> = [std.json.ObjectBuilder.finish(move srv)]
         root.push("servers", std.json.Value.List { items: srv_list.items })
@@ -526,7 +526,7 @@ pub fn generate_openapi(
                 let ep = eps[j]
                 if ep.path == p {
                     let m = oapi_method_lower(ep.method)
-                    path_item.push(m, oapi_build_operation(ep, cfg, effective_schemas, docs))
+                    path_item.push(m, oapi_build_operation(ep, config, effective_schemas, docs))
                 }
             }
             paths.push(p, std.json.ObjectBuilder.finish(move path_item))
@@ -534,7 +534,7 @@ pub fn generate_openapi(
     }
     root.push("paths", std.json.ObjectBuilder.finish(move paths))
 
-    if !effective_schemas.is_empty() || cfg.bearer_auth {
+    if !effective_schemas.is_empty() || config.bearer_auth {
         let components = std.json.object()
         if !effective_schemas.is_empty() {
             let schemas_obj = std.json.object()
@@ -543,7 +543,7 @@ pub fn generate_openapi(
             }
             components.push("schemas", std.json.ObjectBuilder.finish(move schemas_obj))
         }
-        if cfg.bearer_auth {
+        if config.bearer_auth {
             let scheme = std.json.object()
             scheme.push("type", oapi_str("http"))
             scheme.push("scheme", oapi_str("bearer"))

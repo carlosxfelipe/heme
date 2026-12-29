@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-C4122F?style=flat&labelColor=16090C)](https://blood-lang.org)
+[![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-C4122F?style=flat&labelColor=16090C)](https://blood-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-C4122F?style=flat&labelColor=16090C)](LICENSE)
 [![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-C4122F?style=flat&labelColor=16090C)](#run-the-example)
 [![Scalar Docs](https://img.shields.io/badge/Docs-Scalar-C4122F?style=flat&labelColor=16090C)](#run-the-example)
@@ -14,7 +14,7 @@
 
 </div>
 
-FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.25`), featuring:
+FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** programming language (`v0.0.26`), featuring:
 
 - **Declarative typed routes** via `@derive(http.Api)`
 - **Zero-duplication OpenAPI 3.1.0 schemas & contract checks** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`), deprecation metadata (`sunset`, `replacement`), and `check_openapi_contract` breaking-change detection
@@ -28,7 +28,7 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 
 ## Installation (New Project)
 
-Requires **Blood 0.0.25+**. Add Heme to a brand-new Blood project without bringing any of the repository's `examples/` along (`blood pkg add` fetches only the root `heme` library in `src/`):
+Requires **Blood 0.0.26+**. Add Heme to a brand-new Blood project without bringing any of the repository's `examples/` along (`blood pkg add` fetches only the root `heme` library in `src/`):
 
 ```sh
 blood new my_api
@@ -200,7 +200,7 @@ Then open:
   <img src="preview/streaming-app.png" alt="Heme Streaming, Multipart Upload & Session Demo" width="98%">
 </p>
 
-> **Pre-alpha notice:** Blood `0.0.25` (`std.crypto` and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
+> **Pre-alpha notice:** Blood `0.0.26` (`std.crypto` and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
 
 ## Check, Lint, Test & Build
 

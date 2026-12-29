@@ -154,15 +154,15 @@ priv fn scalar_options_json(cfg: ScalarConfig) -> str {
 }
 
 /// Renders the standalone HTML document for Scalar API Reference.
-pub fn scalar_render_html(cfg: ScalarConfig) -> str {
-    let title = if cfg.title.is_empty() { "API Reference" } else { cfg.title }
-    let spec_url = if cfg.spec_url.is_empty() { "/openapi.json" } else { cfg.spec_url }
-    let options_json = scalar_options_json(cfg)
+pub fn scalar_render_html(config: ScalarConfig) -> str {
+    let title = if config.title.is_empty() { "API Reference" } else { config.title }
+    let spec_url = if config.spec_url.is_empty() { "/openapi.json" } else { config.spec_url }
+    let options_json = scalar_options_json(config)
 
-    let (script_url, sri) = if cfg.script_url.is_empty() {
+    let (script_url, sri) = if config.script_url.is_empty() {
         (SCALAR_DEFAULT_CDN, SCALAR_DEFAULT_SRI)
     } else {
-        (cfg.script_url.clone(), cfg.sri.clone())
+        (config.script_url.clone(), config.sri.clone())
     }
 
     let integrity_attr = if !sri.is_empty() {
@@ -243,21 +243,21 @@ pub fn scalar_csp(script_url: str) -> str {
 }
 
 /// Builds an HTTP response serving the Scalar UI with security headers.
-pub fn scalar_response(cfg: ScalarConfig) -> http.Response {
-    let html_doc = scalar_render_html(cfg)
+pub fn scalar_response(config: ScalarConfig) -> http.Response {
+    let html_doc = scalar_render_html(config)
     let resp = http.Response.text(200u16, move html_doc)
         .with_content_type("text/html; charset=utf-8")
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("X-Frame-Options", "DENY")
         .with_header("Referrer-Policy", "no-referrer")
 
-    if cfg.csp != "-" {
-        let csp = if cfg.csp.is_empty() {
-            scalar_csp_with(cfg.script_url, cfg.connect_src.view_of())
+    if config.csp != "-" {
+        let csp = if config.csp.is_empty() {
+            scalar_csp_with(config.script_url, config.connect_src.view_of())
         } else {
-            cfg.csp
+            config.csp
         }
-        let hdr_name = if cfg.csp_report_only {
+        let hdr_name = if config.csp_report_only {
             "Content-Security-Policy-Report-Only"
         } else {
             "Content-Security-Policy"

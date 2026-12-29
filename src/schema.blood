@@ -410,6 +410,9 @@ priv fn ds_build_struct_json(
         if f.private {
             continue
         }
+        if f.may_borrow {
+            fail ds_refuse(f.name, "`Schema` cannot be derived on structs with borrowed view fields")
+        }
         let (is_opt, inner_ty) = ds_unwrap_option(s, f.ty)
         let prop = ds_ty_schema(s, inner_ty, 0u64, mut deps)?
         if is_opt {
