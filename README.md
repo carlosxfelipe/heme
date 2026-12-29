@@ -136,6 +136,10 @@ Then open:
 - Scalar UI: `http://127.0.0.1:3000/docs`
 - OpenAPI 3.1 JSON: `http://127.0.0.1:3000/openapi.json`
 
+<p align="center">
+  <img src="preview/todos-app.png" alt="Heme Todos App UI" width="98%">
+</p>
+
 ### Auth & RBAC API (`examples/auth`)
 
 ```sh
