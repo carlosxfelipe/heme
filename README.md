@@ -114,6 +114,8 @@ heme/
 ├── workspace.blood              # Workspace manifest (core library + packages/* + examples/*)
 ├── package.blood                # `heme` library manifest (src: "src")
 ├── blood-lint.json              # Blood Lexicon lint rules (`{"lexicon": true}`)
+├── CONTRIBUTING.md              # Contribution policy (fixes-only freeze & verification checklist)
+├── TESTING.md                   # Pre-1.0 testing, dogfooding, and API validation strategy
 ├── src/                         # Core framework (`namespace heme`)
 │   ├── schema.blood             # @derive(Schema) compile-time JSON Schema generator
 │   ├── schema_tests.blood
@@ -275,14 +277,6 @@ Compiled **Heme** Auth binary (`bsqlite` + `pkg/jwt` + `std.crypto.argon2id`) vs
 - **Authenticated SQLite read (`/api/v1/auth/me`):** Golang achieved higher mean throughput (`7,779` vs. `5,745 req/s`), while Heme kept lower p95/p99 tail latency (`5.5 ms` vs. `7.8 ms` p99).
 - **Argon2id login (`/api/v1/auth/login`):** Golang led (`15.4` vs. `6.8 req/s`) thanks to `golang.org/x/crypto/argon2` assembly routines vs. Blood's pure pre-alpha `std.crypto.argon2id`.
 - **Memory footprint:** Without a tracing GC, Heme stayed at **2.1 MB RSS** after returning temporary `64 MiB` Argon2id buffers to the OS, whereas Golang's GC retained **538.5 MB RSS** after the same login spike.
-
-## Related Work & Acknowledgements
-
-I started **Heme** independently alongside other HTTP frameworks emerging in the Blood ecosystem:
-
-- [**Plasma**](https://github.com/hlix-ai/plasma): standalone `caps: []` FastAPI-inspired framework with explicit routing, Axum-style extractors, custom HTTP/1.1 & WebSocket server, and Cloudflare Workers Wasm support. Adapted from Plasma: `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp`, BLAKE3 `ETagApp`, `CsrfApp`, `HmacAuthApp`, OpenAPI 3.1 `nullable` refinements, and `pkg/verify` + VM fuzzing checks.
-- [**Vein**](https://github.com/psnwd/vein): Gin-style framework built on `pkg/http` with `Engine`/`Context`, templates, WebSocket clustering, and TLS/HTTP/2 transports. Adapted from Vein: CIDR `trusted_proxies` (`real_client_ip`), `TrustedHostApp`, `CacheControlApp`, `ApiVersionApp`, and `check_openapi_contract`.
-- [**Artery**](https://github.com/DavideCarvalho/artery): Batteries-included Adonis/Laravel-style framework monorepo for Blood. Adapted from Artery: Scalar privacy/CSP hardening, Fetch Metadata & Bearer-exempt `CsrfApp`, `COOP` in `SecurityHeadersConfig.strict()`, `one_of` & struct `check` validators in `Validate`, and cookie-persisting `TestClient`.
 
 ## License
 
