@@ -20,7 +20,7 @@ FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.
 - **Automatic OpenAPI 3.1.0 & contract checks** via compile-time `@derive(heme.Schema)` / `@derive(heme.Input)` and `check_openapi_contract`
 - **Compile-time DTO validation & HTTP errors** via `@derive(heme.Input)` / `@derive(heme.Validate)` (including `one_of` and cross-field `check:` validators), `422` JSON responses, and `HttpException`
 - **Hardened Scalar API docs** at `/docs` with `ETag`/`304`, SRI, strict CSP, and privacy-first defaults
-- **Composable `http.App` middlewares** for security (`TrustedHostApp`, `CsrfApp`, `SecurityHeadersApp`, `HmacAuthApp`, `CorsApp`), auth & sessions (`AuthGuardApp`, `SessionApp`), CIDR-aware rate limiting, caching/compression, API versioning, and observability
+- **Composable `http.App` middlewares** for security (`SecurityHeadersApp`, `CorsApp`), auth & sessions (`AuthGuardApp`, `SessionApp`), CIDR-aware rate limiting, gzip compression, and redirects
 - **Uploads, static files & streaming** via binary-safe `Multipart`, `StaticFilesApp` (`Range`/`ETag`), SSE (`SseStream`), and NDJSON/binary `ChunkStream`
 - **Zero-socket testing** via FastAPI-style `TestClient` (cookies, Bearer, JSON) and `http.Call.Loopback`
 
@@ -144,7 +144,7 @@ heme/
 │   ├── sse_tests.blood
 │   └── verify_tests.blood       # pkg/verify property, stateful conformance/security matrix, and VM fuzz tests
 ├── packages/
-│   ├── live/                    # `heme_live` package (`SessionIdGenRandom`, `SystemRateLimitClock`, `SystemTimingClock`)
+│   ├── live/                    # `heme_live` package (`SessionIdGenRandom`, `SystemRateLimitClock`)
 │   └── static/                  # `heme_static` package (`StaticFilesApp`, traversal jail, ETag/304, Range 206/416)
 ├── scripts/
 │   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)

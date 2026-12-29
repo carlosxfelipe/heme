@@ -1,4 +1,4 @@
-/// Production host-backed adapters for Heme (`SessionIdGenRandom`, `SystemRateLimitClock`, `SystemTimingClock`).
+/// Production host-backed adapters for Heme (`SessionIdGenRandom`, `SystemRateLimitClock`).
 namespace heme.live
 
 /// CSPRNG session ID generator backed by `std.sys.Random` (128-bit lowercase hex tokens).
@@ -22,13 +22,5 @@ pub layer SessionIdGenRandom: heme.SessionIdGen needs { std.sys.Random } {
 pub layer SystemRateLimitClock: heme.RateLimitClock needs { std.sys.Clock } {
     fn now_secs() -> u64 {
         std.sys.Clock.now() / 1_000_000_000u64
-    }
-}
-
-/// Monotonic microsecond-resolution clock backed by `std.sys.Clock.now()` for
-/// [[heme.ProcessTimeApp]] and [[heme.AccessLogApp]].
-pub layer SystemTimingClock: heme.TimingClock needs { std.sys.Clock } {
-    fn now_us() -> u64 {
-        std.sys.Clock.now() / 1_000u64
     }
 }

@@ -19,11 +19,11 @@ This document tracks testing and dogfooding practices to validate Heme from the 
 
 2. **Full-stack composed middleware integration test**
    - Add an integration test suite (outside `namespace heme`, e.g. under `examples/` or a companion workspace package) that wires the full middleware stack together in one `provide { ... }` block:
-     `TrustedHostApp` + `RateLimitApp` (`trusted_proxies`) + `ApiVersionApp` (`Deprecation`/`Sunset`) + `CacheControlApp` + `ETagApp` + `CompressApp` + `CsrfApp` + `ErrorHandlerApp` + `SecurityHeadersApp` + `RequestIdApp`.
-   - Exercise interacting behaviors that isolated unit tests miss: `ETag` + `CompressApp` + `CacheControlApp` on `GET`/`HEAD`/SSE responses, middleware ordering across `200`/`404`/`405`/`422`, and documented recommended layering order.
+     `RateLimitApp` (`trusted_proxies`) + `CompressApp` + `ErrorHandlerApp` + `SecurityHeadersApp` + `RequestIdApp`.
+   - Exercise interacting behaviors that isolated unit tests miss: `CompressApp` + `RedirectApp` + `StaticFilesApp` + `DocsApp`, middleware ordering across `200`/`404`/`405`/`422`, and documented recommended layering order.
 
 3. **Dogfood public utilities in existing examples**
-   - Rather than adding a fourth large example, fold currently test-only public APIs into realistic flows inside [`examples/todos`](examples/todos), [`examples/auth`](examples/auth), and [`examples/streaming`](examples/streaming) where appropriate (e.g. `HttpException`, `HealthReadyApp` `/healthz` + `/readyz`, `CacheControlApp`, `ETagApp`, `ApiVersionApp`, `Multipart.from_request`).
+   - Rather than adding a fourth large example, fold currently test-only public APIs into realistic flows inside [`examples/todos`](examples/todos), [`examples/auth`](examples/auth), and [`examples/streaming`](examples/streaming) where appropriate (e.g. `HttpException`, `RateLimitApp`, `Multipart.from_request`).
    - Keep examples serving as verified reference architectures for how middlewares compose in practice.
 
 4. **On-demand browser E2E smoke checks for example UIs**
