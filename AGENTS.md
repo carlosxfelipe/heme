@@ -19,7 +19,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/contract.blood` | OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`, `ContractCheck`) |
 | `src/scalar.blood` | Scalar UI HTML renderer, UX & privacy options, SRI, CSP (`scalar_csp_for`, `connect_src`), and security headers |
 | `src/docs.blood` | Reusable `DocsApp` `http.App` wrapper (`/`, `/docs`, `/openapi.json` + BLAKE3 `ETag`/`304`, `http.CorsConfig`) |
-| `src/middleware.blood` | `SecurityHeadersApp` (`strict()` + COOP), `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` (`trust_proxy`, `trusted_proxies`), `RateLimiter`, `TrustedHostApp`, `ApiVersionApp`, `ProcessTimeApp`, `AccessLogApp` (`trace_parent`), `bearer_token`, `real_client_ip`, `is_trusted_proxy` |
+| `src/middleware.blood` | `SecurityHeadersApp` (`strict()` + COOP), `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RedirectApp`, `RateLimitApp` (`trust_proxy`, `trusted_proxies`), `RateLimiter`, `TrustedHostApp`, `ApiVersionApp`, `ProcessTimeApp`, `AccessLogApp` (`trace_parent`), `bearer_token`, `real_client_ip`, `is_trusted_proxy` |
 | `src/middleware_extra.blood` | `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp` (BLAKE3, `HEAD`), `CacheControlApp`, `CachePolicy`, `CompressApp` (gzip), `CsrfApp` (Fetch Metadata + Bearer exemption), `HmacAuthApp`, `compute_etag`, `etag_matches` |
 | `src/multipart.blood` | Binary-safe `Multipart` / `MultipartPart` `multipart/form-data` parser (`422` errors) |
 | `src/session.blood` | Server-side `SessionApp`, `SessionStore`, `SessionStoreMemory`, `SessionIdGen`, `CurrentSession`, `SessionCookie` |
@@ -27,6 +27,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/test_client.blood` | FastAPI-style in-memory `TestClient` and `TestResponse` (cookie jar, Bearer, JSON helpers) |
 | `src/*_tests.blood` | Unit, loopback, multipart, session, SSE/chunk, `pkg/verify` property & stateful conformance/liveness/mutation, and Blood VM `@tag("fuzz")` tests |
 | `packages/static/` | Standalone `heme_static` workspace member (`StaticFilesApp`, `serve_file`, traversal jail, ETag/304, Range/206/416, `MemFs` tests) |
+| `packages/live/` | Standalone `heme_live` workspace member (`SessionIdGenRandom`, `SystemRateLimitClock`, `SystemTimingClock` backed by `std.sys.Random`/`std.sys.Clock`) |
 | `scripts/verify.sh` | Full verification gate (`check`, `lint`, `test`, `--release --guard`, `--asan`, `--engine vm --tag fuzz`) |
 | `CONTRIBUTING.md` | Contribution policy (fixes-only feature freeze, simplification/removals, PR checklist) |
 | `TESTING.md` | Pre-1.0 testing, external dogfooding, full-stack composition, E2E, and API pruning strategy |

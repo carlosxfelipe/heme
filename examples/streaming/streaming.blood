@@ -249,20 +249,3 @@ pub fn streaming_openapi_json() -> str {
     }
     heme.generate_openapi(StreamingApi.Http.contract(), cfg, reg, docs)
 }
-
-priv const STREAMING_ROUTE_ROOT: u32 = 2147418118u32
-
-/// Redirects `GET /` to `target` (e.g. `/app`) with `302 Found`.
-pub layer RootRedirectApp(target: str): http.App needs { http.App } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        http.App.routes(mut b)?
-        b.add(.Get, "/", STREAMING_ROUTE_ROOT)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if req.route_id() == STREAMING_ROUTE_ROOT {
-            return http.Response.empty(302u16).with_header("Location", target)
-        }
-        http.App.handle(mut req)
-    }
-}

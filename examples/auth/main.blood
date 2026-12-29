@@ -74,7 +74,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
             heme.AuthGuardApp,
             heme.static.StaticFilesApp(admin_cfg),
             heme.DocsApp(spec, docs_opts),
-            AuthRootRedirectApp("/admin"),
+            heme.RedirectApp(heme.RedirectConfig { to_path: "/admin" }),
             heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 65_536u64 }),
             heme.CompressApp(heme.CompressConfig {}),
             heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),

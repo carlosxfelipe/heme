@@ -144,6 +144,7 @@ heme/
 │   ├── sse_tests.blood
 │   └── verify_tests.blood       # pkg/verify property, stateful conformance/security matrix, and VM fuzz tests
 ├── packages/
+│   ├── live/                    # `heme_live` package (`SessionIdGenRandom`, `SystemRateLimitClock`, `SystemTimingClock`)
 │   └── static/                  # `heme_static` package (`StaticFilesApp`, traversal jail, ETag/304, Range 206/416)
 ├── scripts/
 │   └── verify.sh                # Full verification gate (check, lint, test, --guard, --asan, fuzz)

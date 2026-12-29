@@ -41,7 +41,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
             TodosApi.Http.App,
             heme.static.StaticFilesApp(static_cfg),
             heme.DocsApp(spec, docs_opts),
-            TodosRootRedirectApp("/app"),
+            heme.RedirectApp(heme.RedirectConfig { to_path: "/app" }),
             heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 65_536u64 }),
             heme.CompressApp(heme.CompressConfig {}),
             heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),

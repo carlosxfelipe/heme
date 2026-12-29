@@ -590,7 +590,7 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             heme.AuthGuardApp,
             heme.static.StaticFilesApp(admin_cfg),
             heme.DocsApp(spec, docs_opts),
-            AuthRootRedirectApp("/admin"),
+            heme.RedirectApp(heme.RedirectConfig { to_path: "/admin" }),
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
         } {
             (try std.sys.Fs.make_dir_all("/srv/admin"))?

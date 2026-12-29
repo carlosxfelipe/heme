@@ -9,24 +9,6 @@ priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     }
 }
 
-/// Production CSPRNG session ID generator backed by `std.sys.Random`.
-pub layer SessionIdGenRandom: heme.SessionIdGen needs { std.sys.Random, std.sys.Stdio } {
-    fn next_id() -> str {
-        let raw = try { std.sys.Random.bytes(16u64)? } catch {
-            std.os.Errno { code } => {
-                std.sys.Stdio.eprintln("session random bytes failed (errno=${code})")
-                assert false
-                return ""
-            },
-        }
-        let out = std.bytes.Bytes.with_capacity(32u64)
-        for b in raw {
-            out.push_hex(b.to_u64(), 2u64, .Lower)
-        }
-        out.into_str_lossy()
-    }
-}
-
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host } {
         std.sys.Stdio.eprintln("🩸 Starting Heme Streaming & Static Demo API...")
@@ -61,14 +43,14 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
         provide {
             EventFeedMemory,
             heme.SessionStoreMemory,
-            SessionIdGenRandom,
+            heme.live.SessionIdGenRandom,
             heme.CurrentSessionMemory,
             StreamingApiLive,
             StreamingApi.Http.App,
             heme.SessionApp(session_cfg),
             heme.static.StaticFilesApp(static_cfg),
             heme.DocsApp(spec, docs_opts),
-            RootRedirectApp("/app"),
+            heme.RedirectApp(heme.RedirectConfig { to_path: "/app" }),
             heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 1_048_576u64 }),
             heme.CompressApp(heme.CompressConfig {}),
             heme.ErrorHandlerApp(heme.ErrorHandlerConfig {}),

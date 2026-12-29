@@ -675,3 +675,63 @@ test "Middleware security hardening: RequestId CRLF strip, TrustedHost fail-clos
         assert (try CurrentPrincipal.require_role("admin")) is .Err(http.Answered { .. })
     }
 }
+
+test "SecurityHeadersConfig.strict preserves Scalar CSP from DocsApp and protects API routes" {
+    let reg = SchemaRegistry.new()
+    reg.add<EchoIn>()
+    reg.add<EchoOut>()
+    let spec = generate_openapi(TestEchoApi.Http.contract(), OpenApiConfig { title: "Echo" }, reg, [])
+
+    provide {
+        TestEchoLive,
+        TestEchoApi.Http.App,
+        DocsApp(spec, DocsOptions { redirect_root: false }),
+        SecurityHeadersApp(SecurityHeadersConfig.strict()),
+    } {
+        let docs = http.call(.Get, "/docs")
+        assert docs.status == 200u16
+        let docs_csp = docs.header("Content-Security-Policy") ?? ""
+        assert docs_csp.contains("https://cdn.jsdelivr.net")
+        assert docs.header("Strict-Transport-Security") is .Some(_)
+
+        let api = http.call(.Get, "/items/1")
+        assert api.status == 200u16
+        assert api.header("Content-Security-Policy") == .Some("default-src 'self'")
+    }
+}
+
+test "RateLimitApp prioritizes X-Forwarded-For over spoofed CF-Connecting-IP and keeps blocked buckets on spray" {
+    let clock = std.sync.Shared.new_atomic<u64>(900u64)
+    defer std.sync.Shared.release_atomic(move clock)
+    let cfg = RateLimitConfig {
+        max_requests: 1u64,
+        window_secs: 60u64,
+        trust_proxy: true,
+        trusted_proxies: ["10.0.0.0/8"],
+    }
+    let c1 = clock.share()
+    provide { TestEchoLive, TestEchoApi.Http.App, FixedClock(move c1), RateLimitApp(cfg) } {
+        let r1 = http.call(
+            .Get,
+            "/items/1",
+            "CF-Connecting-IP: 1.1.1.1\r\nX-Forwarded-For: 198.51.100.7, 10.0.0.5\r\n",
+        )
+        assert r1.status == 200u16
+
+        // Changing spoofed CF-Connecting-IP still maps to the same XFF client IP and stays blocked.
+        let r2 = http.call(
+            .Get,
+            "/items/1",
+            "CF-Connecting-IP: 2.2.2.2\r\nX-Forwarded-For: 198.51.100.7, 10.0.0.5\r\n",
+        )
+        assert r2.status == 429u16
+    }
+
+    let spray = RateLimiter.new(RateLimitConfig { max_requests: 1u64, window_secs: 60u64 })
+    assert spray.check("blocked-attacker", 100u64).allowed
+    assert !spray.check("blocked-attacker", 100u64).allowed
+    for i in 0u64..4200u64 {
+        let _ = spray.check("spray-${i}", 100u64)
+    }
+    assert !spray.check("blocked-attacker", 100u64).allowed
+}

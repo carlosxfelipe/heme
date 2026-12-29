@@ -23,7 +23,25 @@ pub fn SecurityHeadersConfig.strict() -> SecurityHeadersConfig {
     }
 }
 
-/// Middleware layer that applies baseline HTTP security headers to every response.
+priv fn set_header_if_absent(move resp: http.Response, name: str, value: str) -> http.Response {
+    if value.is_empty() {
+        return resp
+    }
+    if resp.header(name) is .Some(existing) && !existing.trim().is_empty() {
+        return resp
+    }
+    resp.with_header(name, value)
+}
+
+priv fn has_csp_header(resp: http.Response) -> bool {
+    if resp.header("Content-Security-Policy") is .Some(v) && !v.trim().is_empty() {
+        return true
+    }
+    resp.header("Content-Security-Policy-Report-Only") is .Some(v) && !v.trim().is_empty()
+}
+
+/// Middleware layer that applies baseline HTTP security headers to every response
+/// without overwriting headers already set by inner handlers (such as Scalar CSP in [[DocsApp]]).
 pub layer SecurityHeadersApp(config: SecurityHeadersConfig): http.App needs { http.App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
@@ -31,26 +49,20 @@ pub layer SecurityHeadersApp(config: SecurityHeadersConfig): http.App needs { ht
 
     fn handle(mut req: http.Request) -> http.Response {
         let resp = http.App.handle(mut req)
-        if !config.x_content_type_options.is_empty() {
-            resp = resp.with_header("X-Content-Type-Options", config.x_content_type_options)
+        resp = set_header_if_absent(move resp, "X-Content-Type-Options", config.x_content_type_options)
+        resp = set_header_if_absent(move resp, "X-Frame-Options", config.x_frame_options)
+        resp = set_header_if_absent(move resp, "Referrer-Policy", config.referrer_policy)
+        if config.cross_origin_opener_policy is .Some(coop) {
+            resp = set_header_if_absent(move resp, "Cross-Origin-Opener-Policy", coop)
         }
-        if !config.x_frame_options.is_empty() {
-            resp = resp.with_header("X-Frame-Options", config.x_frame_options)
-        }
-        if !config.referrer_policy.is_empty() {
-            resp = resp.with_header("Referrer-Policy", config.referrer_policy)
-        }
-        if config.cross_origin_opener_policy is .Some(coop) && !coop.is_empty() {
-            resp = resp.with_header("Cross-Origin-Opener-Policy", coop)
-        }
-        if config.content_security_policy is .Some(csp) && !csp.is_empty() {
+        if config.content_security_policy is .Some(csp) && !csp.is_empty() && !has_csp_header(resp) {
             resp = resp.with_header("Content-Security-Policy", csp)
         }
-        if config.strict_transport_security is .Some(hsts) && !hsts.is_empty() {
-            resp = resp.with_header("Strict-Transport-Security", hsts)
+        if config.strict_transport_security is .Some(hsts) {
+            resp = set_header_if_absent(move resp, "Strict-Transport-Security", hsts)
         }
-        if config.permissions_policy is .Some(pp) && !pp.is_empty() {
-            resp = resp.with_header("Permissions-Policy", pp)
+        if config.permissions_policy is .Some(pp) {
+            resp = set_header_if_absent(move resp, "Permissions-Policy", pp)
         }
         resp
     }
@@ -304,6 +316,33 @@ pub layer HealthReadyApp(options: HealthOptions): http.App needs { http.App, Rea
     }
 }
 
+priv const REDIRECT_ROUTE_ID: u32 = 2147418118u32
+
+/// Configuration for [[RedirectApp]].
+pub struct RedirectConfig {
+    pub from_path: str = "/"
+    pub to_path: str
+    pub status: u16 = 302u16
+}
+
+/// Middleware layer redirecting `GET` requests matching `config.from_path` to `config.to_path`.
+pub layer RedirectApp(config: RedirectConfig): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        if !config.from_path.is_empty() && !config.to_path.is_empty() {
+            b.add(.Get, config.from_path, REDIRECT_ROUTE_ID)?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() == REDIRECT_ROUTE_ID && req_path_str(req) == config.from_path {
+            return http.Response.empty(config.status)
+                .with_header("Location", sanitize_header_value(config.to_path))
+        }
+        http.App.handle(mut req)
+    }
+}
+
 // ── Fixed-window Rate Limiting middleware ───────────────────────────────────────────────────
 
 /// Clock source (seconds) used by [[RateLimitApp]].
@@ -319,8 +358,9 @@ pub struct RateLimitConfig {
     pub path_prefix: str = ""
     /// When `true`, resolves client IP from `proxy_headers` if `key_header` is empty.
     /// Defaults to `false` to prevent `X-Forwarded-For` spoofing when exposed without a trusted proxy.
+    /// When `false` and `key_header` is empty, all callers share a single `"global"` bucket.
     pub trust_proxy: bool = false
-    pub proxy_headers: Vec<str> = ["CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"]
+    pub proxy_headers: Vec<str> = ["X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"]
     /// Optional trusted proxy IPs or CIDR ranges (e.g. `["127.0.0.1", "10.0.0.0/8"]`).
     /// When non-empty and `trust_proxy` is `true`, `X-Forwarded-For` is walked right-to-left
     /// to skip trusted proxy hops and pick the real untrusted client IP.
@@ -366,9 +406,10 @@ pub fn RateLimiter.check(mut rl: RateLimiter, key: str, now_secs: u64) -> RateDe
 
     if rl.buckets.len() >= 256u64 {
         prune_stale_buckets(mut rl.buckets, window_start)
-        // Bound single-window cardinality against IP/header-spray memory exhaustion.
-        if rl.buckets.len() >= 4096u64 {
-            rl.buckets.clear()
+        // Bound single-window cardinality against IP/header-spray memory exhaustion while
+        // preserving active blocked buckets instead of wiping the entire table.
+        if !rl.buckets.contains(key) && rl.buckets.len() >= 4096u64 {
+            evict_excess_buckets(mut rl.buckets, rl.config.max_requests, 4096u64)
         }
     }
     let current: RateBucket = match rl.buckets.lookup(key) {
@@ -535,7 +576,7 @@ pub fn is_trusted_proxy(addr: str, trusted_proxies: [str]) -> bool {
 pub fn real_client_ip(
     req: http.Request,
     trusted_proxies: [str],
-    proxy_headers: [str] = ["CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"],
+    proxy_headers: [str] = ["X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"],
 ) -> Option<str> {
     if trusted_proxies.is_empty() {
         return .None
@@ -632,6 +673,35 @@ priv fn prune_stale_buckets(mut buckets: Map<str, RateBucket>, current_window: u
     }
     for k in stale_keys {
         let _ = buckets.remove(k)
+    }
+}
+
+priv fn evict_excess_buckets(mut buckets: Map<str, RateBucket>, max_requests: u64, cap: u64) {
+    if buckets.len() < cap {
+        return
+    }
+    let to_drop: Vec<str> = []
+    let target_drop = (buckets.len() - cap) + (cap / 4u64)
+    buckets.for_each { k, b =>
+        if to_drop.len() < target_drop && b.count < max_requests {
+            to_drop.push(k.clone())
+        }
+    }
+    for k in to_drop {
+        let _ = buckets.remove(k)
+    }
+    if buckets.len() >= cap {
+        let need = (buckets.len() - cap) + 1u64
+        let keys = buckets.keys_view()
+        let extra_drop: Vec<str> = []
+        let idx = keys.len()
+        while idx > 0u64 && extra_drop.len() < need {
+            idx -= 1u64
+            extra_drop.push(keys[idx].clone())
+        }
+        for k in extra_drop {
+            let _ = buckets.remove(k)
+        }
     }
 }
 

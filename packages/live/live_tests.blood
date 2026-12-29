@@ -1,0 +1,83 @@
+/// Offline unit tests for `heme.live` adapters using deterministic `std.sys.Random` / `std.sys.Clock` layers.
+namespace heme.live
+
+priv layer SeqRandom: std.sys.Random {
+    let seq: std.sync.Atomic<u8> = std.sync.Atomic.new<u8>(0u8)
+
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let start = seq.fetch_add(1u8, std.sync.Ordering.Relaxed)
+        let out: Vec<u8> = []
+        for i in 0u64..n {
+            out.push(start + i.to_u8())
+        }
+        out
+    }
+}
+
+priv fn new_clock_atomic(initial_ns: u64) -> std.sync.Atomic<u64> {
+    std.sync.Atomic.new<u64>(initial_ns)
+}
+
+priv layer StepNanoClock(initial_ns: u64, step_ns: u64): std.sys.Clock {
+    let clock: std.sync.Atomic<u64> = new_clock_atomic(initial_ns)
+
+    fn now() -> u64 {
+        clock.fetch_add(step_ns, std.sync.Ordering.Relaxed)
+    }
+
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: 0i64 }
+    }
+
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0i64 }
+
+    fn sleep(_d: std.time.Duration) {}
+}
+
+@derive(http.Api)
+priv service LiveSmokeApi {
+    @http.get(path: "/ping", public: true)
+    fn ping() -> str
+}
+
+priv layer LiveSmokeApp: LiveSmokeApi {
+    fn ping() -> str { "pong" }
+}
+
+test "SessionIdGenRandom produces 32-char lowercase hex IDs and rotates cleanly with SessionApp" {
+    provide { SeqRandom, SessionIdGenRandom } {
+        let id1 = heme.SessionIdGen.next_id()
+        let id2 = heme.SessionIdGen.next_id()
+        assert id1.len() == 32u64
+        assert id2.len() == 32u64
+        assert id1 != id2
+        assert id1 == "000102030405060708090a0b0c0d0e0f"
+        assert id2 == "0102030405060708090a0b0c0d0e0f10"
+    }
+}
+
+test "SystemRateLimitClock and SystemTimingClock convert nanoseconds to secs and us" {
+    provide { StepNanoClock(5_000_000_000u64, 2_500_000u64), SystemRateLimitClock, SystemTimingClock } {
+        assert heme.RateLimitClock.now_secs() == 5u64
+        // Second call sees 5_002_500_000 ns = 5_002_500 us.
+        assert heme.TimingClock.now_us() == 5_002_500u64
+    }
+
+    provide {
+        LiveSmokeApp,
+        LiveSmokeApi.Http.App,
+        StepNanoClock(5_000_000_000u64, 1_500_000u64),
+        SystemRateLimitClock,
+        SystemTimingClock,
+        heme.ProcessTimeApp,
+        heme.RateLimitApp(heme.RateLimitConfig { max_requests: 1u64, window_secs: 10u64 }),
+    } {
+        let client = heme.TestClient.new()
+        let ok = client.get("/ping")
+        assert ok.status == 200u16
+        assert ok.header("X-Process-Time") == .Some("1.500ms")
+
+        let limited = client.get("/ping")
+        assert limited.status == 429u16
+    }
+}

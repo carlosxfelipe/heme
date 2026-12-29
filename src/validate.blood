@@ -389,7 +389,7 @@ priv fn check_str_rules(
         push_prefixed_error(prefix, field, resolve_rule_msg(spec.msg, "non_empty", "${field} must not be empty"), mut errs)
         return
     }
-    if !eff_required && !eff_non_empty && val.is_empty() {
+    if !eff_required && !eff_non_empty && trimmed.is_empty() {
         return
     }
     let char_len = std.text.char_count(trimmed)

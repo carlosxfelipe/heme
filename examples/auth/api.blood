@@ -912,20 +912,3 @@ pub fn auth_openapi_json() -> str {
 
     heme.generate_openapi(AuthApi.Http.contract(), cfg, reg, op_docs)
 }
-
-priv const AUTH_ROUTE_ROOT: u32 = 2147418119u32
-
-/// Redirects `GET /` to `target` (e.g. `/admin`) with `302 Found`.
-pub layer AuthRootRedirectApp(target: str): http.App needs { http.App } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        http.App.routes(mut b)?
-        b.add(.Get, "/", AUTH_ROUTE_ROOT)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if req.route_id() == AUTH_ROUTE_ROOT {
-            return http.Response.empty(302u16).with_header("Location", target)
-        }
-        http.App.handle(mut req)
-    }
-}

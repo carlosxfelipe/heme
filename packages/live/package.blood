@@ -1,0 +1,10 @@
+/// Production host-backed layers (`std.sys.Random`, `std.sys.Clock`) for Heme.
+Package {
+    name: "heme_live"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "heme", source: .Path { path: "../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: []
+}

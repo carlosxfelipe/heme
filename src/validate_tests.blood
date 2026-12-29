@@ -260,3 +260,35 @@ test "Validate natively checks Blood refined `where` types and std.FieldPatch fi
     }
     assert !bad_url.messages_for("website").is_empty()
 }
+
+@derive(Validate)
+priv struct OptionalBlankDto {
+    @Validate(email: true)
+    pub opt_email: Option<str> = .None
+    @Validate(date: true)
+    pub plain_date: str = ""
+    @Validate(non_empty: true, email: true)
+    pub required_email: str = ""
+}
+
+test "Validate treats empty and whitespace-only strings consistently on optional vs non_empty fields" {
+    validate(OptionalBlankDto {
+        opt_email: .Some("   "),
+        plain_date: "   ",
+        required_email: "alice@example.com",
+    })?
+
+    let bad = try {
+        validate(OptionalBlankDto {
+            opt_email: .Some(""),
+            plain_date: "",
+            required_email: "   ",
+        })?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+    assert bad.messages_for("opt_email").is_empty()
+    assert bad.messages_for("plain_date").is_empty()
+    assert !bad.messages_for("required_email").is_empty()
+}

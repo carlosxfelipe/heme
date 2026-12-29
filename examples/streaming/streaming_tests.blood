@@ -71,7 +71,7 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
         heme.SessionApp(heme.SessionConfig { cookie_name: "demo_sid" }),
         heme.static.StaticFilesApp(static_cfg),
         heme.DocsApp(spec, docs_opts),
-        RootRedirectApp("/app"),
+        heme.RedirectApp(heme.RedirectConfig { to_path: "/app" }),
         heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
     } {
         (try std.sys.Fs.make_dir_all("/srv/public"))?
