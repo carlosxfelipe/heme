@@ -73,6 +73,20 @@ pub struct ScalarConfig {
     pub hide_models: bool = false
     pub hide_download_button: bool = false
     pub default_open_all_tags: bool = false
+    /// Disable Scalar telemetry beacons by default.
+    pub telemetry: bool = false
+    /// Disable Scalar's built-in "Ask AI" agent panel by default.
+    pub disable_agent: bool = true
+    /// Disable Scalar's built-in MCP client integration by default.
+    pub disable_mcp: bool = true
+    /// Hide Scalar's external client launch button by default.
+    pub hide_client_button: bool = true
+    /// Control Scalar developer tools (`"never"`, `"always"`, `"localhost"`).
+    pub show_developer_tools: str = "never"
+    /// Load default Scalar CDN fonts (`fonts.scalar.com`). Disabled by default to avoid extra external requests.
+    pub with_default_fonts: bool = false
+    /// Emit `<meta name="robots" content="noindex" />` on the docs page.
+    pub noindex: bool = true
     pub script_url: str = ""
     pub sri: str = ""
     /// Extra origins allowed in CSP `connect-src` when calling external API servers.
@@ -119,35 +133,51 @@ pub fn escape_html(raw: str) -> str {
         .replace("'", "&#39;")
 }
 
-priv fn scalar_options_json(cfg: ScalarConfig) -> str {
+priv fn scalar_options_json(config: ScalarConfig) -> str {
     let opts = std.json.object()
-    opts.push("theme", std.json.Value.Str { value: cfg.theme.as_str() })
-    opts.push("layout", std.json.Value.Str { value: cfg.layout.as_str() })
-    if !cfg.proxy_url.is_empty() {
-        opts.push("proxyUrl", std.json.Value.Str { value: cfg.proxy_url.clone() })
+    opts.push("theme", std.json.Value.Str { value: config.theme.as_str() })
+    opts.push("layout", std.json.Value.Str { value: config.layout.as_str() })
+    opts.push("telemetry", std.json.Value.Bool { value: config.telemetry })
+    opts.push("proxyUrl", std.json.Value.Str { value: config.proxy_url.clone() })
+    opts.push("withDefaultFonts", std.json.Value.Bool { value: config.with_default_fonts })
+    if config.disable_agent {
+        let agent = std.json.object()
+        agent.push("disabled", std.json.Value.Bool { value: true })
+        opts.push("agent", std.json.ObjectBuilder.finish(move agent))
     }
-    if cfg.dark_mode is .Some(dm) {
+    if config.disable_mcp {
+        let mcp = std.json.object()
+        mcp.push("disabled", std.json.Value.Bool { value: true })
+        opts.push("mcp", std.json.ObjectBuilder.finish(move mcp))
+    }
+    if config.hide_client_button {
+        opts.push("hideClientButton", std.json.Value.Bool { value: true })
+    }
+    if !config.show_developer_tools.is_empty() {
+        opts.push("showDeveloperTools", std.json.Value.Str { value: config.show_developer_tools.clone() })
+    }
+    if config.dark_mode is .Some(dm) {
         opts.push("darkMode", std.json.Value.Bool { value: dm })
     }
-    if cfg.show_sidebar is .Some(sb) {
+    if config.show_sidebar is .Some(sb) {
         opts.push("showSidebar", std.json.Value.Bool { value: sb })
     }
-    if !cfg.search_hot_key.is_empty() {
-        opts.push("searchHotKey", std.json.Value.Str { value: cfg.search_hot_key.clone() })
+    if !config.search_hot_key.is_empty() {
+        opts.push("searchHotKey", std.json.Value.Str { value: config.search_hot_key.clone() })
     }
-    if !cfg.custom_css.is_empty() {
-        opts.push("customCss", std.json.Value.Str { value: cfg.custom_css.clone() })
+    if !config.custom_css.is_empty() {
+        opts.push("customCss", std.json.Value.Str { value: config.custom_css.clone() })
     }
-    if cfg.persist_auth {
+    if config.persist_auth {
         opts.push("persistAuth", std.json.Value.Bool { value: true })
     }
-    if cfg.hide_models {
+    if config.hide_models {
         opts.push("hideModels", std.json.Value.Bool { value: true })
     }
-    if cfg.hide_download_button {
+    if config.hide_download_button {
         opts.push("hideDownloadButton", std.json.Value.Bool { value: true })
     }
-    if cfg.default_open_all_tags {
+    if config.default_open_all_tags {
         opts.push("defaultOpenAllTags", std.json.Value.Bool { value: true })
     }
     std.json.encode(std.json.ObjectBuilder.finish(move opts))
@@ -171,6 +201,12 @@ pub fn scalar_render_html(config: ScalarConfig) -> str {
         ""
     }
 
+    let robots_meta = if config.noindex {
+        "\n        <meta name=\"robots\" content=\"noindex\" />"
+    } else {
+        ""
+    }
+
     """
     <!doctype html>
     <html lang="en">
@@ -178,7 +214,8 @@ pub fn scalar_render_html(config: ScalarConfig) -> str {
         <title>${escape_html(title)}</title>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <link rel="icon" type="image/svg+xml" href="https://scalar.com/favicon.svg" />
+        <meta name="referrer" content="no-referrer" />${robots_meta}
+        <link rel="icon" href="data:," />
         <style>
           body {
             margin: 0;
@@ -218,23 +255,43 @@ priv fn extract_script_origin(script_url: str) -> Option<str> {
     .Some(script_url[..host_end].clone())
 }
 
-/// Builds a Scalar-compatible Content-Security-Policy header with optional extra `connect-src` origins.
-pub fn scalar_csp_with(script_url: str, connect_src: [str]) -> str {
-    let effective = if script_url.is_empty() { SCALAR_DEFAULT_CDN } else { script_url }
+/// Builds a privacy-hardened Content-Security-Policy header from full [[ScalarConfig]].
+pub fn scalar_csp_for(config: ScalarConfig) -> str {
+    let effective = if config.script_url.is_empty() { SCALAR_DEFAULT_CDN } else { config.script_url }
     let script_src = "'self'"
     if extract_script_origin(effective) is .Some(origin) {
         script_src.push(" ")
         script_src.push(origin)
     }
-    let connect_src_val = "'self' https://proxy.scalar.com"
-    for item in connect_src {
+    let font_src = if config.with_default_fonts {
+        "'self' data: https://fonts.scalar.com"
+    } else {
+        "'self' data:"
+    }
+    let connect_src_val = "'self'"
+    if !config.proxy_url.is_empty() {
+        if extract_script_origin(config.proxy_url) is .Some(proxy_origin) {
+            connect_src_val.push(" ")
+            connect_src_val.push(proxy_origin)
+        }
+    }
+    for item in config.connect_src {
         let tok = item.trim()
         if !tok.is_empty() && !tok.contains(";") && !tok.contains("\r") && !tok.contains("\n") {
             connect_src_val.push(" ")
             connect_src_val.push(tok)
         }
     }
-    "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data: https://fonts.scalar.com; connect-src ${connect_src_val}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    "default-src 'self'; script-src ${script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src ${font_src}; connect-src ${connect_src_val}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+}
+
+/// Builds a Scalar-compatible Content-Security-Policy header with optional extra `connect-src` origins.
+pub fn scalar_csp_with(script_url: str, connect_src: [str]) -> str {
+    let extras: Vec<str> = []
+    for origin in connect_src {
+        extras.push(origin.clone())
+    }
+    scalar_csp_for(ScalarConfig { script_url: script_url.clone(), connect_src: extras })
 }
 
 /// Builds a Scalar-compatible Content-Security-Policy header for `script_url`.
@@ -253,7 +310,7 @@ pub fn scalar_response(config: ScalarConfig) -> http.Response {
 
     if config.csp != "-" {
         let csp = if config.csp.is_empty() {
-            scalar_csp_with(config.script_url, config.connect_src.view_of())
+            scalar_csp_for(config)
         } else {
             config.csp
         }

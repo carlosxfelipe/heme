@@ -371,12 +371,13 @@ test "ProcessTimeApp and AccessLogApp emit timing headers and structured access 
     assert recorded[0u64].trace_parent == "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 }
 
-test "SecurityHeadersConfig.strict emits CSP, HSTS, and Permissions-Policy" {
+test "SecurityHeadersConfig.strict emits COOP, CSP, HSTS, and Permissions-Policy" {
     provide { TestEchoLive, TestEchoApi.Http.App, SecurityHeadersApp(SecurityHeadersConfig.strict()) } {
         let resp = http.call(.Get, "/items/1")
         assert resp.status == 200u16
         assert resp.header("X-Content-Type-Options") == .Some("nosniff")
         assert resp.header("X-Frame-Options") == .Some("DENY")
+        assert resp.header("Cross-Origin-Opener-Policy") == .Some("same-origin-allow-popups")
         assert resp.header("Content-Security-Policy") == .Some("default-src 'self'")
         assert resp.header("Strict-Transport-Security") == .Some("max-age=63072000; includeSubDomains; preload")
         assert resp.header("Permissions-Policy") == .Some("geolocation=(), microphone=(), camera=()")

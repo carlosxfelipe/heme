@@ -178,6 +178,38 @@ test "CsrfApp enforces double-submit cookie on mutating methods and allows safe/
         let valid = http.call(.Post, "/mutate", "Cookie: heme_csrf=tok123\r\nX-CSRF-Token: tok123\r\n")
         assert valid.status == 200u16
         assert std.text.from_utf8_slice(valid.body.as_bytes())? == "mutated"
+
+        // Pure Bearer API calls without Cookie are exempt from CSRF.
+        let bearer_ok = http.call(.Post, "/mutate", "Authorization: Bearer jwt-token\r\n")
+        assert bearer_ok.status == 200u16
+
+        // Bearer + Cookie still enforces CSRF.
+        let bearer_with_cookie = http.call(.Post, "/mutate", "Authorization: Bearer jwt-token\r\nCookie: sid=1\r\n")
+        assert bearer_with_cookie.status == 403u16
+
+        // Fetch Metadata blocks cross-site even if double-submit headers are supplied.
+        let cross_site = http.call(
+            .Post,
+            "/mutate",
+            "Sec-Fetch-Site: cross-site\r\nOrigin: https://evil.example\r\nCookie: heme_csrf=tok123\r\nX-CSRF-Token: tok123\r\n",
+        )
+        assert cross_site.status == 403u16
+
+        // Same-origin Sec-Fetch-Site with matching double-submit succeeds.
+        let same_origin = http.call(
+            .Post,
+            "/mutate",
+            "Sec-Fetch-Site: same-origin\r\nOrigin: https://app.example\r\nHost: app.example\r\nCookie: heme_csrf=tok123\r\nX-CSRF-Token: tok123\r\n",
+        )
+        assert same_origin.status == 200u16
+
+        // Legacy Origin/Host mismatch without Sec-Fetch-Site is blocked.
+        let origin_mismatch = http.call(
+            .Post,
+            "/mutate",
+            "Origin: https://evil.example\r\nHost: app.example\r\nCookie: heme_csrf=tok123\r\nX-CSRF-Token: tok123\r\n",
+        )
+        assert origin_mismatch.status == 403u16
     }
 }
 

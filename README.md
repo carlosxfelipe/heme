@@ -18,11 +18,11 @@ FastAPI-inspired HTTP API framework in the **[Blood](https://blood-lang.org)** p
 
 - **Declarative typed routes** via `@derive(http.Api)`
 - **Zero-duplication OpenAPI 3.1.0 schemas & contract checks** via compile-time `@derive(heme.Schema)` (constraints, `nullable` `Option<T>`, `date`, `Map<str, V>`, `Form`, auto `422` `ValidationError`), deprecation metadata (`sunset`, `replacement`), and `check_openapi_contract` breaking-change detection
-- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `date`, `nested`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
-- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` with CIDR `trusted_proxies`, `TrustedHostApp`, `ApiVersionApp` with `Deprecation`/`Sunset`/`Link`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CacheControlApp`/`CachePolicy`, `CompressApp`, `CsrfApp`, `HmacAuthApp`, `SessionApp`, `bearer_token`, `real_client_ip`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
+- **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (`min_len`, `max_len`, `min`, `max`, `email`, `url`, `uuid`, `date`, `one_of`, `nested`, struct-level `check: my_fn` via `Validator`, `422` JSON) and FastAPI-style `HttpException` / `raise_http`
+- **Composable HTTP middlewares** via `http.App` layers (`SecurityHeadersApp`, `RequestIdApp`, `CorsApp`, `AuthGuardApp`, `ScopedAuthGuardApp`, `CurrentPrincipal`, `HealthApp`/`HealthReadyApp`, `RateLimitApp` with CIDR `trusted_proxies`, `TrustedHostApp`, `ApiVersionApp` with `Deprecation`/`Sunset`/`Link`, `ProcessTimeApp`, `AccessLogApp`, `ErrorHandlerApp`, `BodyLimitApp`, `ETagApp`, `CacheControlApp`/`CachePolicy`, `CompressApp`, `CsrfApp` with Fetch Metadata & Bearer exemption, `HmacAuthApp`, `SessionApp`, `bearer_token`, `real_client_ip`) and OpenAPI `bearerAuth` (`auto_bearer_auth`, `OperationDoc.secured`)
 - **Binary-safe `Multipart` uploads & `StaticFilesApp`** via `Multipart.parse` / `Multipart.from_request` (`422` validation) and the optional `heme_static` package (`packages/static`) with traversal jail, `ETag`/`304`, and `Range` `206`/`416`
 - **Streaming & Server-Sent Events (SSE)** via `SseStream`, `ChunkStream` (NDJSON & binary), `parse_sse_events`, `last_event_id`, `sse_write_json`, and `OperationDoc.sse` (`text/event-stream` in OpenAPI 3.1)
-- **Scalar API Reference** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, CSP (`connect_src`), and security headers
+- **Scalar API Reference & `TestClient`** at `/docs` with `ETag`/`304` on `/openapi.json`, SRI, privacy defaults (`telemetry: false`, disabled agent/MCP), strict CSP (`connect_src`), security headers, plus FastAPI-style in-memory `TestClient` (cookie jar, Bearer, JSON helpers)
 - **Todo List CRUD example** in [examples/todos](examples/todos) with in-memory `Shared<Mutex<...>>` store and `Call.Loopback` tests
 - **Auth & RBAC API example** in [examples/auth](examples/auth) with HS256 JWT rotation & SQLite revocation blacklist, Argon2id + legacy `pbkdf2_sha256` migration, 6-digit OTP reset, Admin RBAC + Django-styled `/admin` (`admin/`), and Scalar docs
 
@@ -134,6 +134,8 @@ heme/
 │   ├── session.blood            # Server-side SessionApp, SessionStore, CurrentSession, SessionCookie
 │   ├── session_tests.blood
 │   ├── sse.blood                # SseStream, ChunkStream, parse_sse_events, last_event_id, sse_write_json
+│   ├── test_client.blood        # FastAPI-style in-memory TestClient & TestResponse
+│   ├── test_client_tests.blood
 │   ├── middleware_tests.blood   # Unit and loopback tests for middlewares, HttpException, OpenAPI
 │   ├── middleware_extra_tests.blood
 │   ├── sse_tests.blood
@@ -281,6 +283,7 @@ I started **Heme** independently alongside other HTTP frameworks emerging in the
 
 - [**Plasma**](https://github.com/hlix-ai/plasma): standalone `caps: []` FastAPI-inspired framework with explicit routing, Axum-style extractors, custom HTTP/1.1 & WebSocket server, and Cloudflare Workers Wasm support. Adapted from Plasma: `ErrorHandlerApp`, `BodyLimitApp`, `CompressApp`, BLAKE3 `ETagApp`, `CsrfApp`, `HmacAuthApp`, OpenAPI 3.1 `nullable` refinements, and `pkg/verify` + VM fuzzing checks.
 - [**Vein**](https://github.com/psnwd/vein): Gin-style framework built on `pkg/http` with `Engine`/`Context`, templates, WebSocket clustering, and TLS/HTTP/2 transports. Adapted from Vein: CIDR `trusted_proxies` (`real_client_ip`), `TrustedHostApp`, `CacheControlApp`, `ApiVersionApp`, and `check_openapi_contract`.
+- [**Artery**](https://github.com/DavideCarvalho/artery): Batteries-included Adonis/Laravel-style framework monorepo for Blood. Adapted from Artery: Scalar privacy/CSP hardening, Fetch Metadata & Bearer-exempt `CsrfApp`, `COOP` in `SecurityHeadersConfig.strict()`, `one_of` & struct `check` validators in `Validate`, and cookie-persisting `TestClient`.
 
 ## License
 

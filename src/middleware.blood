@@ -6,15 +6,17 @@ pub struct SecurityHeadersConfig {
     pub x_content_type_options: str = "nosniff"
     pub x_frame_options: str = "DENY"
     pub referrer_policy: str = "no-referrer"
+    pub cross_origin_opener_policy: Option<str> = .None
     pub content_security_policy: Option<str> = .None
     pub strict_transport_security: Option<str> = .None
     pub permissions_policy: Option<str> = .None
 }
 
-/// Returns a strict production security headers preset including CSP, HSTS, and Permissions-Policy.
+/// Returns a strict production security headers preset including COOP, CSP, HSTS, and Permissions-Policy.
 pub fn SecurityHeadersConfig.strict() -> SecurityHeadersConfig {
     SecurityHeadersConfig {
         referrer_policy: "strict-origin-when-cross-origin",
+        cross_origin_opener_policy: .Some("same-origin-allow-popups"),
         content_security_policy: .Some("default-src 'self'"),
         strict_transport_security: .Some("max-age=63072000; includeSubDomains; preload"),
         permissions_policy: .Some("geolocation=(), microphone=(), camera=()"),
@@ -37,6 +39,9 @@ pub layer SecurityHeadersApp(config: SecurityHeadersConfig): http.App needs { ht
         }
         if !config.referrer_policy.is_empty() {
             resp = resp.with_header("Referrer-Policy", config.referrer_policy)
+        }
+        if config.cross_origin_opener_policy is .Some(coop) && !coop.is_empty() {
+            resp = resp.with_header("Cross-Origin-Opener-Policy", coop)
         }
         if config.content_security_policy is .Some(csp) && !csp.is_empty() {
             resp = resp.with_header("Content-Security-Policy", csp)

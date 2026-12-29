@@ -1,0 +1,109 @@
+/// Tests for FastAPI-style `TestClient` and `TestResponse` (cookies, Bearer, JSON encode/decode).
+namespace heme
+
+@derive(std.Json, Eq, Show)
+priv struct TcEchoIn {
+    pub title: str
+}
+
+@derive(std.Json, Eq, Show)
+priv struct TcSessionOut {
+    pub visits: u64
+    pub user: str
+}
+
+@derive(http.Api)
+priv service TcDemoApi {
+    @http.post(path: "/items", status: 201, public: true)
+    @http.body(input)
+    fn create(input: TcEchoIn) -> TcEchoIn
+
+    @http.get(path: "/visit", public: true)
+    fn visit() -> TcSessionOut
+
+    @http.post(path: "/login", public: true)
+    @http.body(input)
+    fn login(input: TcEchoIn) -> TcSessionOut
+
+    @http.post(path: "/logout", public: true)
+    fn logout() -> TcSessionOut
+
+    @http.get(path: "/whoami", public: true)
+    @http.headers(authorization: "Authorization")
+    fn whoami(authorization: Option<str>) -> TcEchoIn
+}
+
+priv layer TcDemoLive: TcDemoApi needs { CurrentSession } {
+    fn create(input: TcEchoIn) -> TcEchoIn {
+        input.clone()
+    }
+
+    fn visit() -> TcSessionOut {
+        let next_visits = match CurrentSession.get_value("visits") {
+            .Some(raw) => ((try std.num.parse_u64(raw)).ok() ?? 0u64) + 1u64,
+            .None => 1u64,
+        }
+        CurrentSession.set_value("visits", "${next_visits}")
+        let user = CurrentSession.get_value("user") ?? ""
+        TcSessionOut { visits: next_visits, user }
+    }
+
+    fn login(input: TcEchoIn) -> TcSessionOut {
+        CurrentSession.set_value("user", input.title)
+        CurrentSession.rotate()
+        TcSessionOut { visits: 1u64, user: input.title.clone() }
+    }
+
+    fn logout() -> TcSessionOut {
+        CurrentSession.destroy()
+        TcSessionOut { visits: 0u64, user: "" }
+    }
+
+    fn whoami(authorization: Option<str>) -> TcEchoIn {
+        let label = match authorization {
+            .Some(v) => v.clone(),
+            .None => "none",
+        }
+        TcEchoIn { title: label }
+    }
+}
+
+test "TestClient sends JSON, preserves Bearer headers, and persists/expires cookies" {
+    provide {
+        SessionStoreMemory,
+        SessionIdGenCounter("tc"),
+        CurrentSessionMemory,
+        TcDemoLive,
+        TcDemoApi.Http.App,
+        SessionApp(SessionConfig { cookie_name: "tc_sid" }),
+    } {
+        let client = TestClient.new()
+
+        let created = client.post_json("/items", TcEchoIn { title: "Shipped" })
+        assert created.status == 201u16
+        assert created.json<TcEchoIn>()? == TcEchoIn { title: "Shipped" }
+
+        let v1 = client.get("/visit")
+        assert v1.status == 200u16
+        assert v1.json<TcSessionOut>()? == TcSessionOut { visits: 1u64, user: "" }
+        assert client.cookie("tc_sid") == .Some("tc-1")
+
+        let v2 = client.get("/visit")
+        assert v2.json<TcSessionOut>()? == TcSessionOut { visits: 2u64, user: "" }
+
+        let logged = client.post_json("/login", TcEchoIn { title: "alice" })
+        assert logged.status == 200u16
+        assert client.cookie("tc_sid") == .Some("tc-2")
+
+        let v3 = client.get("/visit")
+        assert v3.json<TcSessionOut>()? == TcSessionOut { visits: 3u64, user: "alice" }
+
+        let out = client.post("/logout")
+        assert out.status == 200u16
+        assert client.cookie("tc_sid") is .None
+
+        client.set_bearer("secret-123")
+        let who = client.get("/whoami")
+        assert who.json<TcEchoIn>()?.title == "Bearer secret-123"
+    }
+}

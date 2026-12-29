@@ -419,16 +419,106 @@ pub layer CompressApp(config: CompressConfig): http.App needs { http.App } {
 
 // ── CsrfApp ─────────────────────────────────────────────────────────────────────────────────
 
-/// Configuration for double-submit cookie [[CsrfApp]].
+/// Configuration for Fetch Metadata + double-submit cookie [[CsrfApp]].
 @derive(Eq, Show)
 pub struct CsrfConfig {
     pub cookie_name: str = "heme_csrf"
     pub header_name: str = "X-CSRF-Token"
     pub exempt_paths: Vec<str> = []
+    /// Skip CSRF checks on requests carrying `Authorization: Bearer ...` without a `Cookie` header.
+    pub allow_bearer_without_cookie: bool = true
+    /// Enforce `Sec-Fetch-Site` and `Origin`/`Host` checks on mutating requests.
+    pub check_fetch_metadata: bool = true
+    /// Enforce the double-submit cookie (`cookie_name` == `header_name`) check.
+    pub require_double_submit: bool = true
+    /// Additional origins (`scheme://host[:port]`) trusted for cross-site mutating requests.
+    pub trusted_origins: Vec<str> = []
 }
 
-/// Middleware layer enforcing double-submit cookie CSRF protection on mutating HTTP methods
-/// (`POST`, `PUT`, `PATCH`, `DELETE`, `QUERY`) with constant-time token comparison.
+priv fn csrf_is_bearer_without_cookie(req: http.Request) -> bool {
+    if req.header("Cookie") is .Some(c) && !c.trim().is_empty() {
+        return false
+    }
+    let .Some(auth) = req.header("Authorization") else {
+        return false
+    }
+    let low = std.text.lower(auth.trim())
+    low.starts_with("bearer ") && low.len() > 7u64
+}
+
+priv fn csrf_origin_authority(raw_origin: str) -> Option<str> {
+    let trimmed = std.text.lower(raw_origin.trim())
+    let start: u64 = if trimmed.starts_with("https://") {
+        8u64
+    } else if trimmed.starts_with("http://") {
+        7u64
+    } else {
+        return .None
+    }
+    let rest = trimmed[start..]
+    let end = match (try rest.find("/")) {
+        .Ok(idx) => start + idx,
+        .Err(_) => trimmed.len(),
+    }
+    if end <= start {
+        return .None
+    }
+    .Some(trimmed[start..end].clone())
+}
+
+priv fn csrf_normalize_origin(raw: str) -> str {
+    let low = std.text.lower(raw.trim())
+    if low.ends_with("/") && low.len() > 1u64 {
+        return low[..(low.len() - 1u64)].clone()
+    }
+    low
+}
+
+priv fn csrf_is_trusted_origin(raw_origin: str, trusted: [str]) -> bool {
+    let target = csrf_normalize_origin(raw_origin)
+    if target.is_empty() {
+        return false
+    }
+    for item in trusted {
+        if csrf_normalize_origin(item) == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn csrf_check_fetch_metadata(req: http.Request, config: CsrfConfig) -> Option<http.Response> {
+    let raw_origin = (req.header("Origin") ?? "").trim()
+    let origin_trusted = !raw_origin.is_empty()
+        && csrf_is_trusted_origin(raw_origin, config.trusted_origins.view_of())
+
+    if req.header("Sec-Fetch-Site") is .Some(raw_sfs) {
+        let sfs = std.text.lower(raw_sfs.trim())
+        if sfs == "same-origin" || sfs == "none" || origin_trusted {
+            return .None
+        }
+        return .Some(HttpException {
+            status_code: 403u16,
+            detail: "Cross-site request blocked",
+        }.to_response())
+    }
+
+    if !raw_origin.is_empty() && !origin_trusted {
+        let host = std.text.lower((req.header("Host") ?? "").trim())
+        let origin_auth = csrf_origin_authority(raw_origin) ?? ""
+        if host.is_empty() || origin_auth.is_empty() || origin_auth != host {
+            return .Some(HttpException {
+                status_code: 403u16,
+                detail: "Cross-origin request blocked",
+            }.to_response())
+        }
+    }
+    .None
+}
+
+/// Middleware layer enforcing Fetch Metadata (`Sec-Fetch-Site` / `Origin`) and double-submit cookie
+/// CSRF protection on mutating HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`, `QUERY`),
+/// automatically exempting pure `Authorization: Bearer` API calls without `Cookie`.
 pub layer CsrfApp(config: CsrfConfig): http.App needs { http.App } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
@@ -445,19 +535,29 @@ pub layer CsrfApp(config: CsrfConfig): http.App needs { http.App } {
                 return http.App.handle(mut req)
             }
         }
-        let .Some(cookie_hdr) = req.header("Cookie") else {
-            return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+        if config.allow_bearer_without_cookie && csrf_is_bearer_without_cookie(req) {
+            return http.App.handle(mut req)
         }
-        let .Some(cookie_tok) = http.Cookie.get(cookie_hdr, config.cookie_name) else {
-            return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+        if config.check_fetch_metadata {
+            if csrf_check_fetch_metadata(req, config) is .Some(rejected) {
+                return rejected
+            }
         }
-        let .Some(header_tok) = req.header(config.header_name) else {
-            return HttpException { status_code: 403u16, detail: "Missing CSRF header" }.to_response()
-        }
-        let ct = cookie_tok.trim()
-        let ht = header_tok.trim()
-        if ct.is_empty() || ht.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(ct), std.bytes.of_str(ht)) {
-            return HttpException { status_code: 403u16, detail: "Invalid CSRF token" }.to_response()
+        if config.require_double_submit {
+            let .Some(cookie_hdr) = req.header("Cookie") else {
+                return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+            }
+            let .Some(cookie_tok) = http.Cookie.get(cookie_hdr, config.cookie_name) else {
+                return HttpException { status_code: 403u16, detail: "Missing CSRF cookie" }.to_response()
+            }
+            let .Some(header_tok) = req.header(config.header_name) else {
+                return HttpException { status_code: 403u16, detail: "Missing CSRF header" }.to_response()
+            }
+            let ct = cookie_tok.trim()
+            let ht = header_tok.trim()
+            if ct.is_empty() || ht.is_empty() || !std.crypto.ct_eq(std.bytes.of_str(ct), std.bytes.of_str(ht)) {
+                return HttpException { status_code: 403u16, detail: "Invalid CSRF token" }.to_response()
+            }
         }
         http.App.handle(mut req)
     }

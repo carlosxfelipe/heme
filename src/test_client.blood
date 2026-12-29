@@ -1,0 +1,269 @@
+/// FastAPI-style in-memory `TestClient` and `TestResponse` wrapping `http.call`,
+/// with persistent cookies, default/Bearer headers, and typed JSON decoding.
+namespace heme
+
+/// Response wrapper returned by [[TestClient]] requests.
+pub struct TestResponse {
+    pub status: u16
+    pub raw: http.Response
+}
+
+/// Returns the first response header matching `name` (case-insensitive), if present.
+pub fn TestResponse.header(r: TestResponse, name: str) -> Option<str> {
+    r.raw.header(name)
+}
+
+/// Decodes the response body as strict UTF-8 text.
+pub fn TestResponse.text(r: TestResponse) -> str fails { std.Malformed } {
+    std.text.from_utf8_slice(r.raw.body.as_bytes())?
+}
+
+/// Decodes the response body as lossy UTF-8 text.
+pub fn TestResponse.text_lossy(r: TestResponse) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(r.raw.body.as_bytes())
+    b.into_str_lossy()
+}
+
+/// Returns a borrowed byte view of the response body.
+pub fn TestResponse.bytes(r: TestResponse) -> [u8] from { r } {
+    r.raw.body.as_bytes()
+}
+
+/// Decodes the response body as JSON of type `T`.
+pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { std.Malformed, std.json.Bad } {
+    let text = r.text()?
+    std.json.decode<T>(text)?
+}
+
+/// FastAPI-style in-memory test client preserving cookies and default headers across `http.call` requests.
+pub struct TestClient {
+    priv headers: Vec<(str, str)> = []
+    priv cookies: Vec<(str, str)> = []
+}
+
+/// Creates an empty [[TestClient]].
+pub fn TestClient.new() -> TestClient {
+    TestClient {}
+}
+
+priv fn tc_upsert(mut pairs: Vec<(str, str)>, key: str, value: str, case_insensitive: bool) {
+    let needle = if case_insensitive { std.text.lower(key.trim()) } else { key.trim() }
+    for i in 0u64..pairs.len() {
+        let cur = if case_insensitive { std.text.lower(pairs[i].0) } else { pairs[i].0 }
+        if cur == needle {
+            pairs[i] = (key.trim(), value.clone())
+            return
+        }
+    }
+    pairs.push((key.trim(), value.clone()))
+}
+
+priv fn tc_remove(mut pairs: Vec<(str, str)>, key: str) {
+    let next: Vec<(str, str)> = []
+    for pair in pairs {
+        if pair.0 != key {
+            next.push(pair.clone())
+        }
+    }
+    pairs = move next
+}
+
+priv fn tc_has_header_ci(pairs: [(str, str)], key: str) -> bool {
+    let needle = std.text.lower(key.trim())
+    for pair in pairs {
+        if std.text.lower(pair.0.trim()) == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn tc_apply_set_cookie(mut jar: Vec<(str, str)>, raw_value: str) {
+    let segments = raw_value.split(";")
+    if segments.is_empty() {
+        return
+    }
+    let first = segments[0u64].trim()
+    let .Ok(eq) = (try first.find("=")) else {
+        return
+    }
+    let name = first[..eq].trim()
+    let val = first[(eq + 1u64)..].trim()
+    if name.is_empty() {
+        return
+    }
+    let expired = val.is_empty()
+    if !expired {
+        for i in 1u64..segments.len() {
+            let attr = std.text.lower(segments[i].trim())
+            if attr == "max-age=0" || attr.starts_with("max-age=-") {
+                expired = true
+                break
+            }
+        }
+    }
+    if expired {
+        tc_remove(mut jar, name)
+    } else {
+        tc_upsert(mut jar, name, val, false)
+    }
+}
+
+priv fn tc_update_cookies_from_response(mut jar: Vec<(str, str)>, headers_raw: str) {
+    if headers_raw.is_empty() {
+        return
+    }
+    for raw_line in headers_raw.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() {
+            continue
+        }
+        if (try line.find(":")) is .Ok(colon) {
+            let name = std.text.lower(line[..colon].trim())
+            if name == "set-cookie" {
+                let val = line[(colon + 1u64)..].trim()
+                tc_apply_set_cookie(mut jar, val)
+            }
+        }
+    }
+}
+
+/// Sets or replaces a default header sent on every subsequent request.
+pub fn TestClient.set_header(mut c: TestClient, name: str, value: str) {
+    tc_upsert(mut c.headers, name, value, true)
+}
+
+/// Configures a default `Authorization: Bearer <token>` header on subsequent requests.
+pub fn TestClient.set_bearer(mut c: TestClient, token: str) {
+    tc_upsert(mut c.headers, "Authorization", "Bearer ${token}", true)
+}
+
+/// Clears all cookies stored in the client cookie jar.
+pub fn TestClient.clear_cookies(mut c: TestClient) {
+    c.cookies.clear()
+}
+
+/// Returns the stored cookie value for `name`, if present in the cookie jar.
+pub fn TestClient.cookie(c: TestClient, name: str) -> Option<str> {
+    for pair in c.cookies {
+        if pair.0 == name {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+/// Sends an in-memory HTTP request through `http.call`, merging default headers and cookies
+/// and recording any `Set-Cookie` headers from the response.
+pub fn TestClient.request(
+    mut c: TestClient,
+    method: http.Method,
+    path: str,
+    headers: [(str, str)] = [],
+    body: str = "",
+) -> TestResponse needs { http.App } {
+    let merged: Vec<(str, str)> = []
+    for pair in c.headers {
+        tc_upsert(mut merged, pair.0, pair.1, true)
+    }
+    for pair in headers {
+        tc_upsert(mut merged, pair.0, pair.1, true)
+    }
+    if !c.cookies.is_empty() && !tc_has_header_ci(merged.view_of(), "Cookie") {
+        let cookie_parts: Vec<str> = []
+        for pair in c.cookies {
+            cookie_parts.push("${pair.0}=${pair.1}")
+        }
+        tc_upsert(mut merged, "Cookie", std.text.join(cookie_parts, "; "), true)
+    }
+    let raw_headers = ""
+    for pair in merged {
+        raw_headers.push("${pair.0}: ${pair.1}\r\n")
+    }
+    let resp = http.call(method, path, raw_headers, body)
+    tc_update_cookies_from_response(mut c.cookies, resp.headers)
+    TestResponse { status: resp.status, raw: resp }
+}
+
+/// Sends an in-memory `GET` request.
+pub fn TestClient.get(mut c: TestClient, path: str, headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Get, path, headers, "")
+}
+
+/// Sends an in-memory `HEAD` request.
+pub fn TestClient.head(mut c: TestClient, path: str, headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Head, path, headers, "")
+}
+
+/// Sends an in-memory `DELETE` request.
+pub fn TestClient.delete(mut c: TestClient, path: str, headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Delete, path, headers, "")
+}
+
+/// Sends an in-memory `OPTIONS` request.
+pub fn TestClient.options(mut c: TestClient, path: str, headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Options, path, headers, "")
+}
+
+/// Sends an in-memory `POST` request with a raw string body.
+pub fn TestClient.post(mut c: TestClient, path: str, body: str = "", headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Post, path, headers, body)
+}
+
+/// Sends an in-memory `PUT` request with a raw string body.
+pub fn TestClient.put(mut c: TestClient, path: str, body: str = "", headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Put, path, headers, body)
+}
+
+/// Sends an in-memory `PATCH` request with a raw string body.
+pub fn TestClient.patch(mut c: TestClient, path: str, body: str = "", headers: [(str, str)] = []) -> TestResponse needs { http.App } {
+    c.request(.Patch, path, headers, body)
+}
+
+priv fn tc_send_json<T: std.Json>(
+    mut c: TestClient,
+    method: http.Method,
+    path: str,
+    payload: T,
+    headers: [(str, str)],
+) -> TestResponse needs { http.App } {
+    let hdrs: Vec<(str, str)> = []
+    for pair in headers {
+        hdrs.push(pair.clone())
+    }
+    if !tc_has_header_ci(hdrs.view_of(), "Content-Type") {
+        hdrs.push(("Content-Type", "application/json"))
+    }
+    c.request(method, path, hdrs.view_of(), std.json.encode(payload))
+}
+
+/// Sends an in-memory `POST` request with `payload` serialized as JSON.
+pub fn TestClient.post_json<T: std.Json>(
+    mut c: TestClient,
+    path: str,
+    payload: T,
+    headers: [(str, str)] = [],
+) -> TestResponse needs { http.App } {
+    tc_send_json(mut c, .Post, path, payload, headers)
+}
+
+/// Sends an in-memory `PUT` request with `payload` serialized as JSON.
+pub fn TestClient.put_json<T: std.Json>(
+    mut c: TestClient,
+    path: str,
+    payload: T,
+    headers: [(str, str)] = [],
+) -> TestResponse needs { http.App } {
+    tc_send_json(mut c, .Put, path, payload, headers)
+}
+
+/// Sends an in-memory `PATCH` request with `payload` serialized as JSON.
+pub fn TestClient.patch_json<T: std.Json>(
+    mut c: TestClient,
+    path: str,
+    payload: T,
+    headers: [(str, str)] = [],
+) -> TestResponse needs { http.App } {
+    tc_send_json(mut c, .Patch, path, payload, headers)
+}

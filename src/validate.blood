@@ -6,6 +6,8 @@
 namespace heme
 
 /// Field-level validation attributes accepted inside `@heme.Validate(...)`.
+/// Struct-level `@heme.Validate(check: my_fn)` also accepts a cross-field checker
+/// with signature `fn(value: Self, mut v: heme.Validator)`.
 pub struct Validate.Attrs {
     pub required: bool = false
     pub non_empty: bool = false
@@ -18,8 +20,40 @@ pub struct Validate.Attrs {
     pub url: bool = false
     pub uuid: bool = false
     pub date: bool = false
+    pub one_of: str = ""
     pub nested: bool = false
     pub msg: str = ""
+}
+
+/// Cross-field validation collector passed to `@heme.Validate(check: my_fn)` functions.
+pub struct Validator {
+    priv prefix: str
+    priv errs: Vec<FieldError>
+}
+
+/// Creates a [[Validator]] scoped to `prefix`.
+pub fn Validator.new(prefix: str = "") -> Validator {
+    Validator { prefix: prefix.clone(), errs: [] }
+}
+
+/// Moves recorded validation errors from `v` into `errs` and clears `v`.
+pub fn Validator.drain_into(mut v: Validator, mut errs: Vec<FieldError>) {
+    let taken = std.mem.take(mut v.errs)
+    for fe in move taken {
+        for msg in move fe.messages {
+            push_field_error(mut errs, fe.field, move msg)
+        }
+    }
+}
+
+/// Records a validation error on `field` (or on `"body"` / the nested prefix when `field` is `""`).
+pub fn Validator.add(mut v: Validator, field: str, move message: str) {
+    let target = if field.is_empty() {
+        if v.prefix.is_empty() { "body" } else { v.prefix.clone() }
+    } else {
+        heme.internal.val_child_prefix(v.prefix, field)
+    }
+    push_field_error(mut v.errs, target, move message)
 }
 
 /// Validation errors recorded for a single field.
@@ -71,7 +105,10 @@ pub fn ValidationError.to_response(err: ValidationError) -> http.Response {
         heme.internal.val_opt_u64,
         heme.internal.val_opt_bool,
         heme.internal.val_vec_len,
+        heme.internal.begin_validator,
+        heme.internal.finish_validator,
         heme.internal.val_child_prefix,
+        Validator,
         heme.internal.vec_len,
         heme.internal.u8_to_u64,
         heme.internal.u16_to_u64,
@@ -84,6 +121,8 @@ pub fn ValidationError.to_response(err: ValidationError) -> http.Response {
 pub trait Validate {
     /// Validates `self_val` under `prefix` and appends any field errors to `errs`.
     fn validate_into(self_val: Self, prefix: str, mut errs: Vec<FieldError>)
+    /// Runs optional struct-level cross-field validation (`@heme.Validate(check: my_fn)`).
+    fn check(self_val: Self, mut validator: Validator)
 }
 
 /// Validates `val`, failing with [[ValidationError]] (`422`) when any rule fails.
@@ -121,6 +160,14 @@ priv fn push_field_error(mut errs: Vec<FieldError>, field: str, move message: st
 
 pub fn heme.internal.val_child_prefix(prefix: str, field: str) -> str {
     if prefix.is_empty() { field.clone() } else { "${prefix}.${field}" }
+}
+
+pub fn heme.internal.begin_validator(prefix: str) -> Validator {
+    Validator.new(prefix)
+}
+
+pub fn heme.internal.finish_validator(mut v: Validator, mut errs: Vec<FieldError>) {
+    v.drain_into(mut errs)
 }
 
 pub fn heme.internal.vec_len<T>(xs: Vec<T>) -> u64 { xs.len() }
@@ -256,6 +303,7 @@ pub struct heme.internal.StrSpec {
     pub url: bool = false
     pub uuid: bool = false
     pub date: bool = false
+    pub one_of: str = ""
     pub msg: str = ""
 }
 
@@ -267,6 +315,16 @@ pub struct heme.internal.IntSpec {
     pub min_v: i64 = 0i64
     pub has_max: bool = false
     pub max_v: i64 = 0i64
+}
+
+priv fn matches_one_of(val: str, allowed_csv: str) -> bool {
+    for part in allowed_csv.split(",") {
+        let candidate = part.trim()
+        if !candidate.is_empty() && candidate == val {
+            return true
+        }
+    }
+    false
 }
 
 priv fn check_str_rules(
@@ -310,6 +368,9 @@ priv fn check_str_rules(
     }
     if spec.date && !is_valid_date(trimmed) {
         push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "date", "${field} must be a valid ISO date (YYYY-MM-DD)"))
+    }
+    if !spec.one_of.is_empty() && !matches_one_of(trimmed, spec.one_of) {
+        push_field_error(mut errs, full, resolve_rule_msg(spec.msg, "one_of", "${field} must be one of: ${spec.one_of}"))
     }
 }
 
@@ -513,6 +574,9 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     let b = std.meta.builder(s)
     let ty_str_spec = std.meta.declared_use(s, "heme.internal.StrSpec")?
     let ty_int_spec = std.meta.declared_use(s, "heme.internal.IntSpec")?
+    let ty_validator = std.meta.declared_use(s, "heme.Validator")?
+    let fn_begin_val = std.meta.declared_use(s, "heme.internal.begin_validator")?
+    let fn_finish_val = std.meta.declared_use(s, "heme.internal.finish_validator")?
     let fn_val_str = std.meta.declared_use(s, "heme.internal.val_str")?
     let fn_val_opt_str = std.meta.declared_use(s, "heme.internal.val_opt_str")?
     let fn_val_i64 = std.meta.declared_use(s, "heme.internal.val_i64")?
@@ -539,6 +603,9 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         if f.may_borrow {
             fail dv_refuse(f.name, "`Validate` cannot be derived on structs with borrowed view fields")
         }
+        if std.meta.has_attr(f.attrs, "check")? {
+            fail dv_refuse(f.name, "`check` goes on the struct (`@heme.Validate(check: ...)`), not on a field")
+        }
         let has_req = std.meta.attr_bool(f.attrs, "required")?
         let has_non_empty = std.meta.attr_bool(f.attrs, "non_empty")?
         let has_min_len = std.meta.has_attr(f.attrs, "min_len")?
@@ -550,6 +617,8 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         let has_url = std.meta.attr_bool(f.attrs, "url")?
         let has_uuid = std.meta.attr_bool(f.attrs, "uuid")?
         let has_date = std.meta.attr_bool(f.attrs, "date")?
+        let one_of_val = std.meta.attr_str(f.attrs, "one_of", "")?
+        let has_one_of = !one_of_val.is_empty()
         let has_nested = std.meta.attr_bool(f.attrs, "nested")?
         let custom_msg = std.meta.attr_str(f.attrs, "msg", "")?
 
@@ -570,12 +639,15 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
         }
 
         let any_rule = has_req || has_non_empty || has_min_len || has_max_len || has_exact_len
-            || has_min || has_max || has_email || has_url || has_uuid || has_date || has_nested
+            || has_min || has_max || has_email || has_url || has_uuid || has_date || has_one_of || has_nested
         if !any_rule {
             continue
         }
 
         let (is_opt, inner_ty) = dv_unwrap_option(s, f.ty)
+        if has_one_of && !dv_is_str(s, inner_ty) {
+            fail dv_refuse(f.name, "`one_of` is only supported on `str` or `Option<str>` fields")
+        }
         let self_p = std.meta.param(mut b, 0u32)
         let pfx_p = std.meta.param(mut b, 1u32)
         let errs_p = std.meta.param(mut b, 2u32)
@@ -617,6 +689,7 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
                     std.meta.FieldInit { name: "url", value: std.meta.bool_lit(mut b, has_url) },
                     std.meta.FieldInit { name: "uuid", value: std.meta.bool_lit(mut b, has_uuid) },
                     std.meta.FieldInit { name: "date", value: std.meta.bool_lit(mut b, has_date) },
+                    std.meta.FieldInit { name: "one_of", value: std.meta.str_lit(mut b, one_of_val) },
                     std.meta.FieldInit { name: "msg", value: msg_e },
                 ],
             )
@@ -764,6 +837,39 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
     }
 
     let unit_e = std.meta.unit(mut b)
+    let struct_attrs = std.meta.def_attrs(s, s.target)
+    let check_body: std.meta.Expr = match std.meta.attr_fn(struct_attrs, "check")? {
+        .Some(check_fn) => {
+            let self_p = std.meta.param(mut b, 0u32)
+            let pfx_p = std.meta.param(mut b, 1u32)
+            let errs_p = std.meta.param(mut b, 2u32)
+            let v_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: ty_validator, args: [] })
+            let v_init = std.meta.fn_call(mut b, fn_begin_val, [std.meta.read_arg(pfx_p)])
+            let v_local = std.meta.local(mut b, "validator_ctx")
+            let call_check = std.meta.fn_call(
+                mut b,
+                check_fn,
+                [std.meta.read_arg(self_p), std.meta.inout_arg(v_local)],
+            )
+            let call_finish = std.meta.fn_call(
+                mut b,
+                fn_finish_val,
+                [std.meta.inout_arg(v_local), std.meta.inout_arg(errs_p)],
+            )
+            let check_block = std.meta.block_tail(mut b, [call_check, call_finish], unit_e)
+            stmts.push(std.meta.let_expr(mut b, "validator_ctx", v_ty, v_init, check_block))
+
+            let c_self = std.meta.param(mut b, 0u32)
+            let c_val = std.meta.param(mut b, 1u32)
+            std.meta.fn_call(
+                mut b,
+                check_fn,
+                [std.meta.read_arg(c_self), std.meta.inout_arg(c_val)],
+            )
+        },
+        .None => unit_e,
+    }
+
     let body: std.meta.Expr = if stmts.is_empty() {
         unit_e
     } else {
@@ -772,7 +878,10 @@ priv fn dv_build(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Ref
 
     std.meta.emit(
         b,
-        [std.meta.ImplFn { name: "validate_into", overflow: .Default, body }],
+        [
+            std.meta.ImplFn { name: "validate_into", overflow: .Default, body },
+            std.meta.ImplFn { name: "check", overflow: .Default, body: check_body },
+        ],
     )
 }
 

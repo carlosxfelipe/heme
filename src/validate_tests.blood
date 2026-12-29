@@ -126,3 +126,52 @@ test "Validate enforces ISO dates (including leap years), hardened emails, and U
     assert !bad_april.messages_for("email").is_empty()
     assert !bad_april.messages_for("birth_date").is_empty()
 }
+
+priv fn check_signup_passwords(value: PasswordResetForm, mut v: Validator) {
+    if value.password != value.confirm_password {
+        v.add("confirm_password", "Passwords must match")
+    }
+    if value.password == "password123" {
+        v.add("", "Password is too common")
+    }
+}
+
+@derive(Validate)
+@Validate(check: check_signup_passwords)
+priv struct PasswordResetForm {
+    @Validate(one_of: "email,sms", msg: "one_of:Channel must be email or sms")
+    pub channel: str = "email"
+    @Validate(min_len: 8)
+    pub password: str
+    pub confirm_password: str
+}
+
+@derive(Validate)
+priv struct AccountResetWrapper {
+    @Validate(nested: true)
+    pub reset: PasswordResetForm
+}
+
+test "Validate enforces one_of and struct-level check validators including nested prefixing" {
+    validate(PasswordResetForm {
+        channel: "sms",
+        password: "strong-password-1",
+        confirm_password: "strong-password-1",
+    })?
+
+    let bad = try {
+        validate(AccountResetWrapper {
+            reset: PasswordResetForm {
+                channel: "push",
+                password: "password123",
+                confirm_password: "mismatch",
+            },
+        })?
+        ValidationError {}
+    } catch {
+        err => err,
+    }
+    assert bad.messages_for("reset.channel") == ["Channel must be email or sms"]
+    assert bad.messages_for("reset.confirm_password") == ["Passwords must match"]
+    assert bad.messages_for("reset") == ["Password is too common"]
+}

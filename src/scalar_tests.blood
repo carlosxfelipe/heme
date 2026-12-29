@@ -11,7 +11,7 @@ test "scalar escapes HTML in title, spec_url, and custom_css" {
     assert !out.contains("' onload='alert(3)")
 }
 
-test "scalar renders defaults with pinned CDN and SRI" {
+test "scalar renders defaults with pinned CDN, SRI, and privacy hardening" {
     let out = scalar_render_html(ScalarConfig {})
     assert out.contains(SCALAR_DEFAULT_CDN)
     assert out.contains("data-url=\"/openapi.json\"")
@@ -19,6 +19,16 @@ test "scalar renders defaults with pinned CDN and SRI" {
     assert out.contains("crossorigin=\"anonymous\"")
     assert out.contains("default")
     assert out.contains("modern")
+    assert out.contains("&#34;telemetry&#34;:false")
+    assert out.contains("&#34;proxyUrl&#34;:&#34;&#34;")
+    assert out.contains("&#34;withDefaultFonts&#34;:false")
+    assert out.contains("&#34;agent&#34;:{&#34;disabled&#34;:true}")
+    assert out.contains("&#34;mcp&#34;:{&#34;disabled&#34;:true}")
+    assert out.contains("&#34;hideClientButton&#34;:true")
+    assert out.contains("&#34;showDeveloperTools&#34;:&#34;never&#34;")
+    assert out.contains("<meta name=\"robots\" content=\"noindex\" />")
+    assert out.contains("<link rel=\"icon\" href=\"data:,\" />")
+    assert !out.contains("scalar.com/favicon.svg")
 }
 
 test "scalar ignores custom SRI when using default script URL" {
@@ -66,10 +76,21 @@ test "scalar renders persist_auth, hide_models, hide_download_button, and defaul
     assert out.contains("defaultOpenAllTags")
 }
 
-test "scalar_response appends connect_src origins to CSP connect-src" {
-    let resp = scalar_response(ScalarConfig {
+test "scalar_response omits external fonts/proxy from CSP by default and appends opted-in origins" {
+    let strict_resp = scalar_response(ScalarConfig {
         connect_src: ["http://127.0.0.1:3000", "https://api.example.com"],
     })
-    let csp = resp.header("Content-Security-Policy") ?? ""
-    assert csp.contains("connect-src 'self' https://proxy.scalar.com http://127.0.0.1:3000 https://api.example.com;")
+    let strict_csp = strict_resp.header("Content-Security-Policy") ?? ""
+    assert !strict_csp.contains("proxy.scalar.com")
+    assert !strict_csp.contains("fonts.scalar.com")
+    assert strict_csp.contains("connect-src 'self' http://127.0.0.1:3000 https://api.example.com;")
+
+    let opted_in = scalar_response(ScalarConfig {
+        proxy_url: "https://proxy.scalar.com",
+        with_default_fonts: true,
+        connect_src: ["https://api.example.com"],
+    })
+    let opted_csp = opted_in.header("Content-Security-Policy") ?? ""
+    assert opted_csp.contains("font-src 'self' data: https://fonts.scalar.com;")
+    assert opted_csp.contains("connect-src 'self' https://proxy.scalar.com https://api.example.com;")
 }
