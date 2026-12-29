@@ -30,6 +30,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API, `admin/` Admin UI, `seed_main.blood`, tests) |
 | `examples/streaming/` | Standalone `heme_streaming` workspace member (SSE `Last-Event-ID`, NDJSON `ChunkStream`, `Multipart` upload, `SessionApp`, `StaticFilesApp` UI, tests) |
 | `package.blood`, `workspace.blood` | Library and workspace manifests (`src: "src"`, `members: [".", "examples/*", "packages/*"]`) |
+| `blood-lint.json` | Blood Lexicon lint config (`{"lexicon": true}`) |
 
 ## Commands
 

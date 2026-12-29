@@ -34,30 +34,30 @@ Requires **Blood 0.0.25+**. Add Heme to a brand-new Blood project without bringi
 blood new my_api
 cd my_api
 blood pkg add github:carlosxfelipe/heme --branch main
+blood check
+blood test
 ```
 
-> **Note on releases & capability grants:** Blood requires a Git revision selector (`--branch main`, `--rev <sha>`, or `@v0.1.0` once a release tag is pushed). Because `heme` depends on Blood's `http` package, the first `blood pkg add` run will ask you to approve `http`'s transitive capabilities in `package.blood` (or `workspace.blood`):
->
-> ```blood
-> Package {
->     name: "my_api"
->     version: "0.1.0"
->     entry: "my_api.main"
->     grants: [
->         Grant { via: ["heme", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
->         Grant { via: ["heme", "http", "schedule"], caps: [.Clock] }
->         Grant { via: ["heme", "http", "tls"], caps: [.Fs] }
->         Grant { via: ["heme", "http", "tls.io"], caps: [.Fs, .Net] }
->     ]
-> }
-> ```
->
-> After adding `grants`, re-run `blood pkg add github:carlosxfelipe/heme --branch main`, then verify your project:
->
-> ```sh
-> blood check
-> blood test
-> ```
+On the first `blood pkg add` run, Blood will print the transitive `http` capability `grants` to approve in `package.blood` (then re-run `blood pkg add`). Once a release tag is published, `@v0.1.0` can be used in place of `--branch main`.
+
+<details>
+<summary><strong>Required <code>grants</code> in <code>package.blood</code></strong></summary>
+
+```blood
+Package {
+    name: "my_api"
+    version: "0.1.0"
+    entry: "my_api.main"
+    grants: [
+        Grant { via: ["heme", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["heme", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["heme", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["heme", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+```
+
+</details>
 
 ### Minimal Quickstart
 
@@ -114,6 +114,7 @@ test "hello loopback" {
 heme/
 ├── workspace.blood              # Workspace manifest (core library + packages/* + examples/*)
 ├── package.blood                # `heme` library manifest (src: "src")
+├── blood-lint.json              # Blood Lexicon lint rules (`{"lexicon": true}`)
 ├── src/                         # Core framework (`namespace heme`)
 │   ├── schema.blood             # @derive(Schema) compile-time JSON Schema generator
 │   ├── schema_tests.blood
