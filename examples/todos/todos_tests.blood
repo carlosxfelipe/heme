@@ -130,7 +130,7 @@ test "Todos production middleware stack enforces BodyLimit, Compress, SecurityHe
 test "Todos StaticFilesApp serves /app assets (MemFs) and TodosRootRedirectApp redirects / to /app" {
     let spec = todos_openapi_json()
     let docs_opts = heme.DocsOptions { redirect_root: false }
-    let static_cfg = heme.static.StaticConfig { root_dir: "/srv/todos", url_prefix: "/app" }
+    let static_cfg = heme.static.Config { root_dir: "/srv/todos", url_prefix: "/app" }
 
     provide {
         std.sys.MemFs(),

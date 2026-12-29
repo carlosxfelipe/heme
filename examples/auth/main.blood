@@ -26,7 +26,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
         let jwt_cfg = JwtConfig { secret }
         let spec = auth_openapi_json()
         let admin_dir = env_or("HEME_ADMIN_DIR", "examples/auth/admin")
-        let admin_cfg = heme.static.StaticConfig {
+        let admin_cfg = heme.static.Config {
             root_dir: admin_dir,
             url_prefix: "/admin",
         }

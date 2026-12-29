@@ -4,7 +4,7 @@ namespace heme.static
 
 /// Configuration for [[StaticFilesApp]] and [[serve_file]].
 @derive(Eq, Show)
-pub struct StaticConfig {
+pub struct Config {
     pub root_dir: str
     pub url_prefix: str = "/"
     pub index_file: Option<str> = .Some("index.html")
@@ -224,7 +224,7 @@ priv fn apply_static_cache_headers(
 /// Attempts to serve a static file matching `req` from `config.root_dir`.
 /// Returns `.None` when the path does not match `url_prefix`, the method is not `GET`/`HEAD`,
 /// or no safe regular file exists at that path.
-pub fn serve_file(req: http.Request, config: StaticConfig) -> Option<http.Response>
+pub fn serve_file(req: http.Request, config: Config) -> Option<http.Response>
     needs { std.sys.Fs } {
     let method = req.method()
     let is_head = method is .Head
@@ -366,7 +366,7 @@ pub fn serve_file(req: http.Request, config: StaticConfig) -> Option<http.Respon
 
 /// Middleware layer serving static files from `config.root_dir` and falling through
 /// to the wrapped `http.App` when no static file matches.
-pub layer StaticFilesApp(config: StaticConfig): http.App needs { http.App, std.sys.Fs } {
+pub layer StaticFilesApp(config: Config): http.App needs { http.App, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
     }

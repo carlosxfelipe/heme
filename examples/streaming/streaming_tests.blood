@@ -57,7 +57,7 @@ test "StreamingApi handles Multipart upload, SessionApp rotation, StaticFilesApp
     let sse_schema = doc.get("paths")?.get("/events")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("text/event-stream")?.get("schema")?
     assert sse_schema.get("type")?.as_str() == .Some("string")
 
-    let static_cfg = heme.static.StaticConfig { root_dir: "/srv/public", url_prefix: "/app" }
+    let static_cfg = heme.static.Config { root_dir: "/srv/public", url_prefix: "/app" }
     let docs_opts = heme.DocsOptions { redirect_root: false }
 
     provide {

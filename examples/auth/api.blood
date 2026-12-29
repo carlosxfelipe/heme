@@ -211,10 +211,7 @@ priv fn rotate_refresh_token(refresh_token: str) -> TokenPairOut
         _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired refresh token.")?,
     }
     let now = now_unix_s()
-    let active = try { AuthStore.is_refresh_token_active(claims.jti, now)? } catch {
-        StoreError.NotFound => false,
-        StoreError.Conflict | StoreError.Io { .. } => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to verify refresh token.")?,
-    }
+    let active = is_refresh_active_or_500(claims.jti, now)?
     if !active {
         fail_api<()>(401u16, "INVALID_TOKEN", "Refresh token revoked or expired.")?
     }
@@ -253,6 +250,52 @@ priv fn extract_bearer_or_401(header: str) -> str fails { http.Answered } {
         fail_api<()>(401u16, "INVALID_TOKEN", "Authorization token is empty.")?
     }
     tok
+}
+
+priv fn fail_store<T>(err: StoreError, internal_msg: str) -> T fails { http.Answered } {
+    match err {
+        StoreError.NotFound => fail_api<T>(404u16, "USER_NOT_FOUND", "User not found.")?,
+        StoreError.Conflict => fail_api<T>(409u16, "EMAIL_IN_USE", "Email is already registered.")?,
+        StoreError.Io { .. } => fail_api<T>(500u16, "INTERNAL_ERROR", internal_msg)?,
+    }
+}
+
+priv fn require_user_by_id(user_id: str) -> UserRecord
+    needs { AuthStore } fails { http.Answered } {
+    try { AuthStore.get_user_by_id(user_id)? } catch {
+        err => fail_store<UserRecord>(err, "Failed to load user.")?,
+    }
+}
+
+priv fn is_refresh_active_or_500(jti: str, now: i64) -> bool
+    needs { AuthStore } fails { http.Answered } {
+    try { AuthStore.is_refresh_token_active(jti, now)? } catch {
+        StoreError.NotFound => false,
+        StoreError.Conflict | StoreError.Io { .. } => {
+            fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to verify refresh token.")?
+        },
+    }
+}
+
+priv fn revoke_all_tokens_or_500(user_id: str, now: i64) -> i64
+    needs { AuthStore } fails { http.Answered } {
+    try { AuthStore.revoke_all_user_tokens(user_id, now)? } catch {
+        err => fail_store<i64>(err, "Failed to revoke sessions.")?,
+    }
+}
+
+priv fn hash_secret_or_500(plain: str, internal_msg: str) -> str
+    needs { AuthRuntime, std.sys.Random } fails { http.Answered } {
+    try { hash_password(plain, AuthRuntime.pw_cfg())? } catch {
+        _ => fail_api<str>(500u16, "INTERNAL_ERROR", internal_msg)?,
+    }
+}
+
+priv fn next_uuid_or_500(internal_msg: str) -> str
+    needs { std.sys.Random } fails { http.Answered } {
+    try { generate_uuid_v4()? } catch {
+        _ => fail_api<str>(500u16, "INTERNAL_ERROR", internal_msg)?,
+    }
 }
 
 priv fn normalize_birth_patch(patch: std.FieldPatch<str>) -> std.FieldPatch<str> {
@@ -396,10 +439,7 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired token.")?,
         }
         if claims.token_type == "refresh" {
-            let active = try { AuthStore.is_refresh_token_active(claims.jti, now_unix_s())? } catch {
-                StoreError.NotFound => false,
-                StoreError.Conflict | StoreError.Io { .. } => fail_api<bool>(500u16, "INTERNAL_ERROR", "Failed to verify refresh token.")?,
-            }
+            let active = is_refresh_active_or_500(claims.jti, now_unix_s())?
             if !active {
                 fail_api<()>(401u16, "INVALID_TOKEN", "Refresh token revoked or expired.")?
             }
@@ -415,16 +455,11 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             .Some(raw) if !raw.trim().is_empty() => .Some(raw.trim()),
             _ => .None,
         }
-        let pw_hash = try { hash_password(input.password, AuthRuntime.pw_cfg())? } catch {
-            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
-        }
-        let uid = try { generate_uuid_v4()? } catch {
-            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to generate user ID.")?,
-        }
+        let pw_hash = hash_secret_or_500(input.password, "Failed to hash password.")?
+        let uid = next_uuid_or_500("Failed to generate user ID.")?
         let now = now_unix_s()
         let user = try { AuthStore.create_user(uid, email, pw_hash, clean_name, birth, false, false, now)? } catch {
-            StoreError.Conflict => fail_api<UserRecord>(409u16, "EMAIL_IN_USE", "Email is already registered.")?,
-            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to create account.")?,
+            err => fail_store<UserRecord>(err, "Failed to create account.")?,
         }
         let pair = issue_and_persist_tokens(user)?
         AuthSessionOut {
@@ -463,12 +498,8 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
         let otp = try { generate_otp_6()? } catch {
             _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to generate OTP.")?,
         }
-        let otp_hash = try { hash_password(otp, AuthRuntime.pw_cfg())? } catch {
-            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash OTP.")?,
-        }
-        let otp_id = try { generate_uuid_v4()? } catch {
-            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to generate OTP ID.")?,
-        }
+        let otp_hash = hash_secret_or_500(otp, "Failed to hash OTP.")?
+        let otp_id = next_uuid_or_500("Failed to generate OTP ID.")?
         try { AuthStore.create_otp(otp_id, user.id, otp_hash, now + OTP_TTL_S, now)? } catch {
             _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to store OTP.")?,
         }
@@ -504,18 +535,14 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             }
             fail_api<()>(400u16, "INVALID_OTP", "Invalid or expired OTP.")?
         }
-        let new_hash = try { hash_password(input.new_password, AuthRuntime.pw_cfg())? } catch {
-            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
-        }
+        let new_hash = hash_secret_or_500(input.new_password, "Failed to hash password.")?
         try { AuthStore.mark_otp_used(otp_rec.id, now)? } catch {
             _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to consume OTP.")?,
         }
         try { AuthStore.update_password(user.id, new_hash, now)? } catch {
             _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to update password.")?,
         }
-        let _ = try { AuthStore.revoke_all_user_tokens(user.id, now)? } catch {
-            _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
-        }
+        let _ = revoke_all_tokens_or_500(user.id, now)?
         MessageOut { detail: "Password updated and existing sessions revoked." }
     }
 
@@ -577,18 +604,12 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     }
 
     fn admin_get_user(user_id: str) -> AdminUserOut fails { http.Answered } {
-        let user = try { AuthStore.get_user_by_id(user_id)? } catch {
-            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
-            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to load user.")?,
-        }
+        let user = require_user_by_id(user_id)?
         to_admin_user_out(user)
     }
 
     fn admin_user_activity(user_id: str) -> AdminUserActivityOut fails { http.Answered } {
-        let _ = try { AuthStore.get_user_by_id(user_id)? } catch {
-            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
-            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to load user.")?,
-        }
+        let _ = require_user_by_id(user_id)?
         let now = now_unix_s()
         let raw_tokens = try { AuthStore.list_user_tokens(user_id)? } catch {
             _ => fail_api<Vec<RefreshTokenRecord>>(500u16, "INTERNAL_ERROR", "Failed to load tokens.")?,
@@ -658,13 +679,10 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             input.is_superuser,
             now,
         )? } catch {
-            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
-            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to update user.")?,
+            err => fail_store<UserRecord>(err, "Failed to update user.")?,
         }
         if input.is_active == .Some(false) {
-            let _ = try { AuthStore.revoke_all_user_tokens(user_id, now)? } catch {
-                _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
-            }
+            let _ = revoke_all_tokens_or_500(user_id, now)?
         }
         to_admin_user_out(updated)
     }
@@ -672,33 +690,21 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
     fn admin_reset_password(user_id: str, input: AdminResetPasswordIn) -> MessageOut fails { http.Answered } {
         heme.validate_or_422(input)?
         check_password_strength(input.new_password)?
-        let _ = try { AuthStore.get_user_by_id(user_id)? } catch {
-            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
-            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to find user.")?,
-        }
-        let new_hash = try { hash_password(input.new_password, AuthRuntime.pw_cfg())? } catch {
-            _ => fail_api<str>(500u16, "INTERNAL_ERROR", "Failed to hash password.")?,
-        }
+        let _ = require_user_by_id(user_id)?
+        let new_hash = hash_secret_or_500(input.new_password, "Failed to hash password.")?
         let now = now_unix_s()
         try { AuthStore.update_password(user_id, new_hash, now)? } catch {
-            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to update password.")?,
+            err => fail_store<()>(err, "Failed to update password.")?,
         }
         if input.revoke_sessions {
-            let _ = try { AuthStore.revoke_all_user_tokens(user_id, now)? } catch {
-                _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
-            }
+            let _ = revoke_all_tokens_or_500(user_id, now)?
         }
         MessageOut { detail: "Password updated." }
     }
 
     fn admin_revoke_sessions(user_id: str) -> RevokeSessionsOut fails { http.Answered } {
-        let _ = try { AuthStore.get_user_by_id(user_id)? } catch {
-            StoreError.NotFound => fail_api<UserRecord>(404u16, "USER_NOT_FOUND", "User not found.")?,
-            _ => fail_api<UserRecord>(500u16, "INTERNAL_ERROR", "Failed to find user.")?,
-        }
-        let count = try { AuthStore.revoke_all_user_tokens(user_id, now_unix_s())? } catch {
-            _ => fail_api<i64>(500u16, "INTERNAL_ERROR", "Failed to revoke sessions.")?,
-        }
+        let _ = require_user_by_id(user_id)?
+        let count = revoke_all_tokens_or_500(user_id, now_unix_s())?
         RevokeSessionsOut { revoked_count: count, detail: "Sessions revoked." }
     }
 
@@ -708,8 +714,7 @@ pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.s
             fail_api<()>(400u16, "SELF_DELETE_NOT_ALLOWED", "Administrators cannot delete their own account.")?
         }
         try { AuthStore.delete_user(user_id)? } catch {
-            StoreError.NotFound => fail_api<()>(404u16, "USER_NOT_FOUND", "User not found.")?,
-            _ => fail_api<()>(500u16, "INTERNAL_ERROR", "Failed to delete user.")?,
+            err => fail_store<()>(err, "Failed to delete user.")?,
         }
     }
 }

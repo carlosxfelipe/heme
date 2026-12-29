@@ -580,7 +580,7 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
         let user_hash = hash_password("MemberPass#2026", pw_cfg)?
         let db = make_test_db()?
         let inbox_layer = inbox.share()
-        let admin_cfg = heme.static.StaticConfig { root_dir: "/srv/admin", url_prefix: "/admin" }
+        let admin_cfg = heme.static.Config { root_dir: "/srv/admin", url_prefix: "/admin" }
 
         provide {
             std.sys.MemFs(),

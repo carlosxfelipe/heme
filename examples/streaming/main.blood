@@ -49,7 +49,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
                 layout: .Classic,
             },
         }
-        let static_cfg = heme.static.StaticConfig {
+        let static_cfg = heme.static.Config {
             root_dir: static_dir,
             url_prefix: "/app",
         }

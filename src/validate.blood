@@ -6,6 +6,8 @@
 namespace heme
 
 /// Field-level validation attributes accepted inside `@heme.Validate(...)`.
+/// Prefer typed Blood `enum`s over `one_of` for closed sets of values (so JSON decoding and OpenAPI
+/// enforce them directly); reserve `one_of` for fields that must stay `str` on the wire.
 /// Struct-level `@heme.Validate(check: my_fn)` also accepts a cross-field checker
 /// with signature `fn(value: Self, mut v: heme.Validator)`.
 pub struct Validate.Attrs {

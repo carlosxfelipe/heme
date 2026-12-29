@@ -13,7 +13,7 @@ priv layer FallbackLive: FallbackApi {
 
 test "StaticFilesApp serves html, binary png, index.html, HEAD, ETag 304, Range 206/416, and falls through" {
     let png_bytes: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8, 0xFFu8, 0x00u8]
-    let cfg = StaticConfig { root_dir: "/public", url_prefix: "/assets" }
+    let cfg = Config { root_dir: "/public", url_prefix: "/assets" }
 
     provide { std.sys.MemFs(), FallbackLive, FallbackApi.Http.App, StaticFilesApp(cfg) } {
         (try std.sys.Fs.make_dir_all("/public/sub"))?
@@ -98,7 +98,7 @@ test "StaticFilesApp blocks path traversal attacks" {
     assert resolve_safe_path("/public", "/C:/windows/win.ini").is_none()
     assert resolve_safe_path("/public", "/sub/file.js") == .Some("/public/sub/file.js")
 
-    let cfg = StaticConfig { root_dir: "/public", url_prefix: "/assets" }
+    let cfg = Config { root_dir: "/public", url_prefix: "/assets" }
     provide { std.sys.MemFs(), FallbackLive, FallbackApi.Http.App, StaticFilesApp(cfg) } {
         (try std.sys.Fs.write("/secret.txt", std.bytes.of_str("top-secret")))?
         (try std.sys.Fs.make_dir_all("/public"))?
