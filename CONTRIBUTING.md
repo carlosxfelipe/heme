@@ -9,7 +9,7 @@ Heme is currently in an **early-alpha stabilization phase** built on pre-alpha B
 - **New features are closed for now.** Pull requests introducing new features, middlewares, endpoints, or speculative abstractions will not be accepted until everything already in the repository has been exhaustively tested and validated in real-world usage.
 - **Accepted PRs:**
   - Bug fixes and security/correctness hardening (with tests that fail without the fix).
-  - Expanded test coverage (edge cases, failure paths, composed middleware stacks, fuzz/property checks — see [`TESTING.md`](TESTING.md)).
+  - Expanded test coverage (edge cases, failure paths, composed middleware stacks, fuzz/property checks).
   - Documentation accuracy and example fixes.
   - Code simplification, consolidation of overlapping APIs, and removal of dead code.
 - **Possible feature removals:** Some features or middlewares currently present in the codebase may be simplified or removed altogether if real-world testing shows they add complexity without clear practical value.
@@ -34,4 +34,4 @@ If you are unsure whether a change fits within this policy (especially larger cl
    ```
    All checks (`blood check`, `blood lint` with `0` findings, `blood lint --dead`, tests, `--release --guard`, `--asan`, and VM fuzz targets) must pass with no skipped assertions.
 
-For testing priorities, see [`TESTING.md`](TESTING.md). Future ergonomic ideas waiting on upstream Blood / `pkg/http` improvements are tracked in [`TODO.md`](TODO.md).
+Future ergonomic ideas and pre-1.0 validation tasks are tracked in [`TODO.md`](TODO.md).

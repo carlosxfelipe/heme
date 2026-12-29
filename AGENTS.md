@@ -29,7 +29,6 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `packages/live/` | Standalone `heme_live` workspace member (`SessionIdGenRandom`, `SystemRateLimitClock` backed by `std.sys.Random`/`std.sys.Clock`) |
 | `scripts/verify.sh` | Full verification gate (`check`, `lint`, `test`, `--release --guard`, `--asan`, `--engine vm --tag fuzz`) |
 | `CONTRIBUTING.md` | Contribution policy (fixes-only feature freeze, simplification/removals, PR checklist) |
-| `TESTING.md` | Pre-1.0 testing, external dogfooding, full-stack composition, E2E, and API pruning strategy |
 | `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `public/` `/app` UI, `main.blood`, tests) |
 | `examples/auth/` | Standalone `heme_auth` workspace member (JWT/Argon2id/OTP/SQLite/RBAC API, `admin/` Admin UI, `seed_main.blood`, tests) |
 | `examples/streaming/` | Standalone `heme_streaming` workspace member (SSE `Last-Event-ID`, NDJSON `ChunkStream`, `Multipart` upload, `SessionApp`, `StaticFilesApp` UI, tests) |
