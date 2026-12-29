@@ -44,7 +44,7 @@ priv layer TestEchoLive: TestEchoApi {
 
     fn item(id: u64) -> EchoOut fails { http.Answered } {
         if id == 0u64 {
-            raise_http<EchoOut>(404u16, "Item not found")?
+            HttpException { status: 404u16, detail: "Item not found" }.raise<EchoOut>()?
         }
         EchoOut { msg: "item-${id}" }
     }
@@ -82,7 +82,7 @@ priv layer FixedClock(move t: std.sync.Shared<std.sync.Atomic<u64>>): RateLimitC
     }
 }
 
-test "HttpException and raise_http emit FastAPI-style detail JSON and headers" {
+test "HttpException emits FastAPI-style detail JSON and headers" {
     provide { TestEchoLive, TestEchoApi.Http.App } {
         let missing = http.call(.Get, "/items/0")
         assert missing.status == 404u16
@@ -102,7 +102,7 @@ test "HttpException and raise_http emit FastAPI-style detail JSON and headers" {
     }
 
     let doc_err_status: u16 = try {
-        let _ = raise_http<std.json.Doc>(422u16, "Bad JSON")?
+        let _ = HttpException { status: 422u16, detail: "Bad JSON" }.raise<std.json.Doc>()?
         200u16
     } catch {
         http.Answered { answer } => answer.status,
@@ -110,7 +110,7 @@ test "HttpException and raise_http emit FastAPI-style detail JSON and headers" {
     assert doc_err_status == 422u16
 
     let unit_err_status: u16 = try {
-        raise_http<()>(400u16, "Bad request")?
+        HttpException { status: 400u16, detail: "Bad request" }.raise<()>()?
         200u16
     } catch {
         http.Answered { answer } => answer.status,
@@ -174,13 +174,13 @@ test "CorsApp enforces allow_origins, credentials, and preflight" {
     }
 }
 
-test "DocsApp emits ETag, returns 304 on If-None-Match, and honors cors_config" {
+test "DocsApp emits ETag, returns 304 on If-None-Match, and honors cors" {
     let reg = SchemaRegistry.new()
     reg.add<EchoIn>()
     reg.add<EchoOut>()
     let spec = generate_openapi(TestEchoApi.Http.contract(), OpenApiConfig { title: "Echo" }, reg, [])
     let opts = DocsOptions {
-        cors_config: .Some(http.CorsConfig {
+        cors: .Some(http.CorsConfig {
             allow_origins: ["https://docs.example.com"],
         }),
     }
@@ -442,7 +442,7 @@ priv layer ScopedEchoLive: ScopedEchoApi needs { CurrentPrincipal } {
     }
 }
 
-priv layer ScopedEchoGuard: ScopedAuthGuard {
+priv layer EchoAuthGuard: AuthGuard {
     fn check_request(req: http.Request) -> AuthCheckResult {
         match bearer_token(req) {
             .Some("alice-token") => .Allow(.Some(Principal { id: "alice", roles: ["user"] })),
@@ -453,13 +453,13 @@ priv layer ScopedEchoGuard: ScopedAuthGuard {
     }
 }
 
-test "ScopedAuthGuardApp populates CurrentPrincipal for handlers and clears it after each request" {
+test "AuthGuardApp populates CurrentPrincipal for handlers and clears it after each request" {
     provide {
         CurrentPrincipalMemory,
         ScopedEchoLive,
         ScopedEchoApi.Http.App,
-        ScopedEchoGuard,
-        ScopedAuthGuardApp,
+        EchoAuthGuard,
+        AuthGuardApp,
     } {
         let anon_pub = http.call(.Get, "/public")
         assert anon_pub.status == 200u16

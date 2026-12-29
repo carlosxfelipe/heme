@@ -132,7 +132,7 @@ priv fn resolve_authenticated_user(authorization: str) -> UserRecord
 
 /// Enforces Bearer JWT authentication on protected routes, populates `heme.CurrentPrincipal` +
 /// [[CurrentAuthUser]], and checks staff/superuser access on `/admin/*`.
-pub layer JwtAuthGuard: heme.ScopedAuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock, CurrentAuthUser } {
+pub layer JwtAuthGuard: heme.AuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock, CurrentAuthUser } {
     fn check_request(req: http.Request) -> heme.AuthCheckResult {
         CurrentAuthUser.set(.None)
         if req.match_status != 200u16 || req.method() is .Options {

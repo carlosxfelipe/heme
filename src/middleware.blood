@@ -77,28 +77,7 @@ pub layer RequestIdApp: http.App needs { http.App } {
     }
 }
 
-/// Request-level authentication/authorization hook used by [[AuthGuardApp]].
-///
-/// Return `.Some(response)` to short-circuit with `401`/`403`, or `.None` to continue.
-pub service AuthGuard {
-    fn check_request(req: http.Request) -> Option<http.Response>
-}
-
-/// Middleware layer that runs [[AuthGuard.check_request]] before dispatching matched requests.
-pub layer AuthGuardApp: http.App needs { http.App, AuthGuard } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        http.App.routes(mut b)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if AuthGuard.check_request(req) is .Some(rejected) {
-            return rejected
-        }
-        http.App.handle(mut req)
-    }
-}
-
-/// Authenticated caller identity populated by [[ScopedAuthGuardApp]] for downstream handlers.
+/// Authenticated caller identity populated by [[AuthGuardApp]] for downstream handlers.
 @derive(Eq, Show, std.Json)
 pub struct Principal {
     pub id: str
@@ -122,7 +101,7 @@ pub fn Principal.has_scope(p: Principal, scope: str) -> bool {
     false
 }
 
-/// Outcome returned by [[ScopedAuthGuard.check_request]].
+/// Outcome returned by [[AuthGuard.check_request]].
 pub enum AuthCheckResult {
     Allow(Option<Principal>),
     Reject(http.Response),
@@ -130,18 +109,18 @@ pub enum AuthCheckResult {
 
 /// Request-level authentication/authorization hook returning either an optional [[Principal]]
 /// or an immediate rejection `http.Response`.
-pub service ScopedAuthGuard {
+pub service AuthGuard {
     fn check_request(req: http.Request) -> AuthCheckResult
 }
 
-/// Request-scoped authenticated caller context populated by [[ScopedAuthGuardApp]].
+/// Request-scoped authenticated caller context populated by [[AuthGuardApp]].
 pub shareable service CurrentPrincipal {
     fn get() -> Option<Principal>
     fn require() -> Principal fails { http.Answered }
     fn require_role(role: str) -> Principal fails { http.Answered }
 }
 
-/// Write-side slot for [[CurrentPrincipal]] managed by [[ScopedAuthGuardApp]].
+/// Write-side slot for [[CurrentPrincipal]] managed by [[AuthGuardApp]].
 pub shareable service CurrentPrincipalSlot {
     fn set(p: Option<Principal>)
 }
@@ -211,21 +190,21 @@ pub layer CurrentPrincipalFixed(principal: Principal): CurrentPrincipal {
 
     fn require_role(role: str) -> Principal fails { http.Answered } {
         if !principal.has_role(role) {
-            raise_http<Principal>(403u16, "Missing required role: ${role}")?
+            HttpException { status: 403u16, detail: "Missing required role: ${role}" }.raise<Principal>()?
         }
         principal.clone()
     }
 }
 
-/// Middleware layer running [[ScopedAuthGuard.check_request]], populating [[CurrentPrincipal]]
+/// Middleware layer running [[AuthGuard.check_request]], populating [[CurrentPrincipal]]
 /// for the duration of the inner `http.App.handle`, and clearing it via `defer`.
-pub layer ScopedAuthGuardApp: http.App needs { http.App, ScopedAuthGuard, CurrentPrincipalSlot } {
+pub layer AuthGuardApp: http.App needs { http.App, AuthGuard, CurrentPrincipalSlot } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
-        match ScopedAuthGuard.check_request(req) {
+        match AuthGuard.check_request(req) {
             .Reject(resp) => resp,
             .Allow(principal) => {
                 CurrentPrincipalSlot.set(principal)

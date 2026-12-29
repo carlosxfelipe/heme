@@ -70,7 +70,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
             AuthApiLive,
             AuthApi.Http.App,
             JwtAuthGuard,
-            heme.ScopedAuthGuardApp,
+            heme.AuthGuardApp,
             heme.static.StaticFilesApp(admin_cfg),
             heme.DocsApp(spec, docs_opts),
             AuthRootRedirectApp("/admin"),

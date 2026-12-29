@@ -33,22 +33,15 @@ pub fn HttpException.with_header(move err: HttpException, name: str, value: str)
 }
 
 /// Converts `err` into an `http.Response` with JSON body `{"detail": "..."}` and any attached headers.
-pub fn HttpException.to_response(err: HttpException) -> http.Response {
-    let resp = http.Response.json(err.status, HttpErrorDetail { detail: err.detail.clone() })
-    for h in err.headers {
+pub fn HttpException.to_response(move err: HttpException) -> http.Response {
+    let resp = http.Response.json(err.status, HttpErrorDetail { detail: err.detail })
+    for h in move err.headers {
         resp = resp.with_added_header(h.name, h.value)
     }
     resp
 }
 
 /// Short-circuits a route handler with `err` as an `http.Answered` response.
-pub fn HttpException.raise<T>(err: HttpException) -> T fails { http.Answered } {
+pub fn HttpException.raise<T>(move err: HttpException) -> T fails { http.Answered } {
     fail http.Answered { answer: err.to_response() }
-}
-
-/// Short-circuits a route handler with `{"detail": detail}` and `status`.
-pub fn raise_http<T>(status: u16, detail: str) -> T fails { http.Answered } {
-    fail http.Answered {
-        answer: HttpException { status, detail: detail.clone() }.to_response(),
-    }
 }

@@ -149,7 +149,8 @@ pub layer StreamingApiLive: StreamingApi needs { EventFeed, heme.CurrentSession 
             .Some(raw) => (try std.num.parse_u64(raw.trim())).ok() ?? 0u64,
             .None => 0u64,
         }
-        let stream = heme.SseStream.new().retry(1500u64)
+        let stream = heme.SseStream.new()
+        stream.push_retry(1500u64)
         for ev in EventFeed.since(last_id) {
             stream.push_json_with_id("${ev.seq}", ev.topic, ev)
         }

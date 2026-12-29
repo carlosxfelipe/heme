@@ -11,33 +11,24 @@ pub struct DocsOptions {
     pub docs_url: str = "/docs"
     pub openapi_url: str = "/openapi.json"
     pub redirect_root: bool = true
-    pub cors: bool = true
-    /// Optional explicit Fetch CORS policy (`http.CorsConfig`). When `Some`, supersedes the permissive `*` fallback of `cors: true`.
-    pub cors_config: Option<http.CorsConfig> = .None
+    /// Fetch CORS policy (`http.CorsConfig`). Defaults to permissive `["*"]`; set `.None` to disable.
+    pub cors: Option<http.CorsConfig> = .Some(http.CorsConfig {
+        allow_origins: ["*"],
+        allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        allow_headers: "Content-Type, Authorization",
+    })
     /// Emits `ETag` / `Cache-Control` and handles `If-None-Match` (`304 Not Modified`) for `openapi_url`.
     pub etag: bool = true
     pub scalar: ScalarConfig = ScalarConfig {}
 }
 
-priv fn apply_cors_headers(move resp: http.Response) -> http.Response {
-    resp.with_header("Access-Control-Allow-Origin", "*")
-        .with_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-        .with_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-}
-
 priv fn finalize_docs_cors(req: http.Request, move resp: http.Response, options: DocsOptions) -> http.Response {
-    match options.cors_config {
+    match options.cors {
         .Some(cfg) => {
             req.apply_cors(mut resp, cfg)
             resp
         },
-        .None => {
-            if options.cors {
-                apply_cors_headers(move resp)
-            } else {
-                resp
-            }
-        },
+        .None => resp,
     }
 }
 
@@ -86,12 +77,10 @@ pub layer DocsApp(openapi_json: str, options: DocsOptions): http.App needs { htt
             return finalize_docs_cors(req, move spec_resp, options)
         }
 
-        if options.cors_config is .Some(cfg) {
+        if options.cors is .Some(cfg) {
             if req.cors_preflight(cfg) is .Some(pre) {
                 return pre
             }
-        } else if options.cors && req.method() is .Options {
-            return apply_cors_headers(http.Response.no_content())
         }
 
         let resp = http.App.handle(mut req)

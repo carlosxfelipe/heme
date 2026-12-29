@@ -88,8 +88,9 @@ test "DocsApp serves root redirect, Scalar /docs, /openapi.json, and CORS around
         assert todos_resp.status == 200u16
         assert todos_resp.header("Access-Control-Allow-Origin") == .Some("*")
 
-        let preflight = client.options("/todos")
+        let preflight = client.options("/todos", [("Origin", "https://docs.example.com")])
         assert preflight.status == 204u16
+        assert preflight.header("Access-Control-Allow-Origin") == .Some("*")
         assert preflight.header("Access-Control-Allow-Methods") is .Some(_)
 
         let bad_create = client.post_json("/todos", CreateTodo { title: "ab" })

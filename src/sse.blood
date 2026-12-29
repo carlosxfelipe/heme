@@ -63,48 +63,6 @@ pub fn SseStream.push_comment(mut s: SseStream, text: str) {
     s.buf.push_byte('\n')
 }
 
-/// Fluent builder variant appending an unnamed `data:` event.
-pub fn SseStream.data(move s: SseStream, data: str) -> SseStream {
-    s.push_data(data)
-    s
-}
-
-/// Fluent builder variant appending a named event.
-pub fn SseStream.event(move s: SseStream, event: str, data: str) -> SseStream {
-    s.push_event(event, data)
-    s
-}
-
-/// Fluent builder variant appending a named event with `id`.
-pub fn SseStream.event_with_id(move s: SseStream, id: str, event: str, data: str) -> SseStream {
-    s.push_event_with_id(id, event, data)
-    s
-}
-
-/// Fluent builder variant appending a JSON event.
-pub fn SseStream.json<T: std.Json>(move s: SseStream, event: str, value: T) -> SseStream {
-    s.push_json(event, value)
-    s
-}
-
-/// Fluent builder variant appending a JSON event with `id`.
-pub fn SseStream.json_with_id<T: std.Json>(move s: SseStream, id: str, event: str, value: T) -> SseStream {
-    s.push_json_with_id(id, event, value)
-    s
-}
-
-/// Fluent builder variant appending a `retry:` directive.
-pub fn SseStream.retry(move s: SseStream, retry_ms: u64) -> SseStream {
-    s.push_retry(retry_ms)
-    s
-}
-
-/// Fluent builder variant appending a sanitized comment frame.
-pub fn SseStream.comment(move s: SseStream, text: str) -> SseStream {
-    s.push_comment(text)
-    s
-}
-
 /// Attaches an extra HTTP response header onto the SSE response.
 pub fn SseStream.with_header(move s: SseStream, name: str, value: str) -> SseStream {
     s.extra_headers.push(HttpHeader { name: name.clone(), value: value.clone() })

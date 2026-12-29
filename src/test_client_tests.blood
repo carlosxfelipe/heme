@@ -109,7 +109,7 @@ test "TestClient sends JSON, preserves Bearer headers, and persists/expires cook
     }
 }
 
-test "TestClient constructors (with_json, with_bearer, with_json_bearer), clear_header, and json_value" {
+test "TestClient constructors (with_json, with_bearer), clear_header, and json_value" {
     provide {
         SessionStoreMemory,
         SessionIdGenCounter("tc"),
@@ -133,7 +133,8 @@ test "TestClient constructors (with_json, with_bearer, with_json_bearer), clear_
         assert created.status == 201u16
         assert created.json_value()?.get("title")?.as_str() == .Some("RawJson")
 
-        let full_client = TestClient.with_json_bearer("tok-b")
+        let full_client = TestClient.with_bearer("tok-b")
+        full_client.set_header("Content-Type", "application/json")
         let created_auth = full_client.post("/items", "{\"title\":\"AuthedJson\"}")
         assert created_auth.status == 201u16
         let w3 = full_client.get("/whoami")

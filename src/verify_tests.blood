@@ -648,7 +648,7 @@ priv layer SecMatrixLive(move hits: std.sync.Shared<std.sync.Atomic<u64>>): SecM
     }
 }
 
-priv layer SecMatrixGuard: ScopedAuthGuard {
+priv layer SecMatrixGuard: AuthGuard {
     fn check_request(req: http.Request) -> AuthCheckResult {
         if req.match_status != 200u16 || req.method() is .Options {
             return .Allow(.None)
@@ -668,7 +668,7 @@ priv layer SecMatrixGuard: ScopedAuthGuard {
     }
 }
 
-test "formal conformance: stacked ScopedAuthGuardApp + CorsApp + ErrorHandlerApp satisfy 72-case matrix" {
+test "formal conformance: stacked AuthGuardApp + CorsApp + ErrorHandlerApp satisfy 72-case matrix" {
     let hits = std.sync.Shared.new_atomic<u64>(0u64)
     defer std.sync.Shared.release_atomic(move hits)
 
@@ -685,7 +685,7 @@ test "formal conformance: stacked ScopedAuthGuardApp + CorsApp + ErrorHandlerApp
         SecMatrixLive(move hits_layer),
         SecMatrixApi.Http.App,
         SecMatrixGuard,
-        ScopedAuthGuardApp,
+        AuthGuardApp,
         CorsApp(cors_cfg),
         ErrorHandlerApp(ErrorHandlerConfig {}),
     } {

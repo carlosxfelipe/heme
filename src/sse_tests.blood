@@ -21,15 +21,14 @@ priv layer TestSseLive: TestSseApi {
             .Some(raw) => (try std.num.parse_u64(raw.trim())).ok() ?? 0u64,
             .None => 0u64,
         }
-        let s = SseStream.new()
-            .comment("keepalive\nline2")
-            .retry(1500u64)
-            .json_with_id("${start_seq + 1u64}", "token", StreamTokenEvent {
-                seq: start_seq + 1u64,
-                token: "hello",
-            })
-            .event_with_id("${start_seq + 2u64}", "done", "ok")
-            .with_header("X-Stream-Mode", "sse")
+        let s = SseStream.new().with_header("X-Stream-Mode", "sse")
+        s.push_comment("keepalive\nline2")
+        s.push_retry(1500u64)
+        s.push_json_with_id("${start_seq + 1u64}", "token", StreamTokenEvent {
+            seq: start_seq + 1u64,
+            token: "hello",
+        })
+        s.push_event_with_id("${start_seq + 2u64}", "done", "ok")
         fail http.Answered { answer: s.to_response() }
     }
 }
@@ -67,7 +66,7 @@ test "SseStream builds compliant text/event-stream responses and skips gzip comp
 
 test "SseStream neutralizes CRLF injection in event and id fields" {
     let s = SseStream.new()
-        .event_with_id("1\r\nid: forged", "msg\r\ndata: injected", "line1\r\nline2")
+    s.push_event_with_id("1\r\nid: forged", "msg\r\ndata: injected", "line1\r\nline2")
     let raw = std.text.from_utf8_slice(s.as_bytes())?
     let events = parse_sse_events(raw)?
     assert events.len() == 1u64

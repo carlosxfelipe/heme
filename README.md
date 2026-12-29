@@ -20,7 +20,7 @@ FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.
 - **Automatic OpenAPI 3.1.0 & contract checks** via compile-time `@derive(heme.Schema)` and `check_openapi_contract`
 - **Compile-time DTO validation & HTTP errors** via `@derive(heme.Validate)` (including `one_of` and cross-field `check:` validators), `422` JSON responses, and `HttpException`
 - **Hardened Scalar API docs** at `/docs` with `ETag`/`304`, SRI, strict CSP, and privacy-first defaults
-- **Composable `http.App` middlewares** for security (`TrustedHostApp`, `CsrfApp`, `SecurityHeadersApp`, `HmacAuthApp`, `CorsApp`), auth & sessions (`ScopedAuthGuardApp`, `SessionApp`), CIDR-aware rate limiting, caching/compression, API versioning, and observability
+- **Composable `http.App` middlewares** for security (`TrustedHostApp`, `CsrfApp`, `SecurityHeadersApp`, `HmacAuthApp`, `CorsApp`), auth & sessions (`AuthGuardApp`, `SessionApp`), CIDR-aware rate limiting, caching/compression, API versioning, and observability
 - **Uploads, static files & streaming** via binary-safe `Multipart`, `StaticFilesApp` (`Range`/`ETag`), SSE (`SseStream`), and NDJSON/binary `ChunkStream`
 - **Zero-socket testing** via FastAPI-style `TestClient` (cookies, Bearer, JSON) and `http.Call.Loopback`
 
@@ -119,14 +119,14 @@ heme/
 │   ├── schema_tests.blood
 │   ├── validate.blood           # @derive(Validate) compile-time DTO validator (422 JSON)
 │   ├── validate_tests.blood
-│   ├── errors.blood             # FastAPI-style HttpException, HttpErrorDetail, raise_http
+│   ├── errors.blood             # FastAPI-style HttpException & HttpErrorDetail (fails { http.Answered })
 │   ├── openapi.blood            # OpenAPI 3.1.0 spec builder (ApiContract + bearerAuth + SchemaRegistry)
 │   ├── contract.blood           # OpenAPI 3.1 contract breaking-change checker (`check_openapi_contract`)
 │   ├── contract_tests.blood
 │   ├── scalar.blood             # Scalar UI HTML renderer, SRI, CSP, security headers
 │   ├── scalar_tests.blood
 │   ├── docs.blood               # Reusable DocsApp middleware (Scalar UI, BLAKE3 ETag/304, CORS)
-│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuard, ScopedAuthGuard, RateLimiter/CIDR, TrustedHost, ApiVersion, Timing/Log
+│   ├── middleware.blood         # SecurityHeaders, RequestId, Cors, AuthGuardApp, RateLimiter/CIDR, TrustedHost, ApiVersion, Timing/Log
 │   ├── middleware_extra.blood   # ErrorHandler, BodyLimit, ETag, CacheControl, Compress (gzip), Csrf, HmacAuth
 │   ├── multipart.blood          # Binary-safe multipart/form-data parser
 │   ├── multipart_tests.blood

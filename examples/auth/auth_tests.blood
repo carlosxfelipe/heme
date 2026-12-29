@@ -42,16 +42,6 @@ priv fn make_test_db() -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.
 }
 
 
-priv fn expect_field_str(json_body: str, key: str) -> str fails { std.json.Bad, std.NotFound } {
-    let doc = std.json.Doc.parse(json_body)?
-    match doc.root().get(key) {
-        .Some(node) => match node.as_str() {
-            .Some(s) => s,
-            .None => fail std.NotFound {},
-        },
-        .None => fail std.NotFound {},
-    }
-}
 
 priv fn make_django_pbkdf2(plain: str, salt: str, iters: u32) -> str fails { std.crypto.Pbkdf2Error } {
     let derived = std.crypto.pbkdf2_hmac_sha256(
@@ -144,7 +134,7 @@ test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request
             AuthApiLive,
             AuthApi.Http.App,
             JwtAuthGuard,
-            heme.ScopedAuthGuardApp,
+            heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
             heme.BodyLimitApp(heme.BodyLimitConfig { max_bytes: 65_536u64 }),
             heme.CompressApp(heme.CompressConfig { min_bytes: 128u64, level: 6u8 }),
@@ -210,7 +200,7 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             AuthApiLive,
             AuthApi.Http.App,
             JwtAuthGuard,
-            heme.ScopedAuthGuardApp,
+            heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
@@ -228,9 +218,9 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
                 "{\"email\":\"alice@example.com\",\"name\":\"Alice\",\"password\":\"StrongPass#2026\",\"birth_date\":\"1995-05-10\"}",
             )
             assert reg.status == 201u16
-            let reg_body = reg.text()?
-            let access1 = expect_field_str(reg_body, "access")?
-            let refresh1 = expect_field_str(reg_body, "refresh")?
+            let reg_out = reg.json<AuthSessionOut>()?
+            let access1 = reg_out.access
+            let refresh1 = reg_out.refresh
 
             let dup_reg = anon.post(
                 "/api/v1/auth/register",
@@ -245,7 +235,8 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
             let refresh_as_access = refresh_probe.get("/api/v1/auth/me")
             assert refresh_as_access.status == 401u16
 
-            let alice = heme.TestClient.with_json_bearer(access1)
+            let alice = heme.TestClient.with_bearer(access1)
+            alice.set_header("Content-Type", "application/json")
 
             let me_ok = alice.get("/api/v1/auth/me")
             assert me_ok.status == 200u16
@@ -298,9 +289,9 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
                 "{\"refresh\":\"${refresh1}\"}",
             )
             assert rotated.status == 200u16
-            let rot_body = rotated.text()?
-            let access2 = expect_field_str(rot_body, "access")?
-            let refresh2 = expect_field_str(rot_body, "refresh")?
+            let rot_out = rotated.json<TokenPairOut>()?
+            let access2 = rot_out.access
+            let refresh2 = rot_out.refresh
             assert refresh2 != refresh1
 
             let reuse_old = anon.post(
@@ -334,7 +325,7 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
                 "{\"email\":\"alice@example.com\",\"password\":\"StrongPass#2026\"}",
             )
             assert relogin.status == 200u16
-            let refresh3 = expect_field_str(relogin.text()?, "refresh")?
+            let refresh3 = relogin.json<AuthSessionOut>()?.refresh
 
             let forgot = anon.post(
                 "/api/v1/auth/forgot-password",
@@ -397,7 +388,7 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
             AuthApiLive,
             AuthApi.Http.App,
             JwtAuthGuard,
-            heme.ScopedAuthGuardApp,
+            heme.AuthGuardApp,
             heme.DocsApp(spec, docs_opts),
             heme.SecurityHeadersApp(heme.SecurityHeadersConfig {}),
             heme.RequestIdApp,
@@ -406,26 +397,26 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
             let admin = AuthStore.create_user("admin-1", "admin@example.com", admin_hash, "Admin", .None, true, true, now)?
             let member = AuthStore.create_user("user-1", "member@example.com", user_hash, "Member", .None, false, false, now)?
 
-            let anon = heme.TestClient.new()
-            anon.set_header("Content-Type", "application/json")
+            let anon = heme.TestClient.with_json()
 
             let admin_login = anon.post(
                 "/api/v1/token/pair",
                 "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}",
             )
             assert admin_login.status == 200u16
-            let admin_tok = expect_field_str(admin_login.text()?, "access")?
+            let admin_tok = admin_login.json<TokenPairOut>()?.access
 
             let member_login = anon.post(
                 "/api/v1/token/pair",
                 "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}",
             )
             assert member_login.status == 200u16
-            let member_body = member_login.text()?
-            let member_tok = expect_field_str(member_body, "access")?
-            let member_ref = expect_field_str(member_body, "refresh")?
+            let member_out = member_login.json<TokenPairOut>()?
+            let member_tok = member_out.access
+            let member_ref = member_out.refresh
 
-            let admin_client = heme.TestClient.with_json_bearer(admin_tok)
+            let admin_client = heme.TestClient.with_bearer(admin_tok)
+            admin_client.set_header("Content-Type", "application/json")
 
             let member_client = heme.TestClient.with_bearer(member_tok)
 
@@ -592,7 +583,7 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
             AuthApiLive,
             AuthApi.Http.App,
             JwtAuthGuard,
-            heme.ScopedAuthGuardApp,
+            heme.AuthGuardApp,
             heme.static.StaticFilesApp(admin_cfg),
             heme.DocsApp(spec, docs_opts),
             AuthRootRedirectApp("/admin"),
@@ -631,9 +622,9 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
 
             let api = heme.TestClient.with_json()
             let admin_login = api.post("/api/v1/auth/login", "{\"email\":\"admin@example.com\",\"password\":\"AdminPass#2026\"}")
-            let admin_tok = expect_field_str(admin_login.text()?, "access")?
+            let admin_tok = admin_login.json<AuthSessionOut>()?.access
             let member_login = api.post("/api/v1/auth/login", "{\"email\":\"member@example.com\",\"password\":\"MemberPass#2026\"}")
-            let member_tok = expect_field_str(member_login.text()?, "access")?
+            let member_tok = member_login.json<AuthSessionOut>()?.access
 
             let _ = api.post("/api/v1/auth/forgot-password", "{\"email\":\"member@example.com\"}")
 

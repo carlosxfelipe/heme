@@ -67,13 +67,6 @@ pub fn TestClient.with_bearer(token: str) -> TestClient {
     client
 }
 
-/// Creates a [[TestClient]] with both `Content-Type: application/json` and `Authorization: Bearer <token>`.
-pub fn TestClient.with_json_bearer(token: str) -> TestClient {
-    let client = TestClient.with_json()
-    client.set_bearer(token)
-    client
-}
-
 priv fn tc_upsert(mut pairs: Vec<(str, str)>, key: str, value: str, case_insensitive: bool) {
     let needle = if case_insensitive { std.text.lower(key.trim()) } else { key.trim() }
     for i in 0u64..pairs.len() {
