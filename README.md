@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-C4122F?style=flat&labelColor=16090C)](https://blood-lang.org)
+[![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-C4122F?style=flat&labelColor=16090C)](https://blood-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-C4122F?style=flat&labelColor=16090C)](LICENSE)
 [![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-C4122F?style=flat&labelColor=16090C)](#run-the-examples)
 [![Scalar Docs](https://img.shields.io/badge/Docs-Scalar-C4122F?style=flat&labelColor=16090C)](#run-the-examples)
@@ -14,7 +14,7 @@
 
 </div>
 
-FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.0.26`), featuring:
+FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.0.28`), featuring:
 
 - **Declarative typed routes & clients** via `@derive(http.Api)`
 - **Automatic OpenAPI 3.1.0 & contract checks** via compile-time `@derive(heme.Schema)` / `@derive(heme.Input)` and `check_openapi_contract`
@@ -26,7 +26,7 @@ FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.
 
 ## Installation (New Project)
 
-Requires **Blood 0.0.26+**. Add Heme to a brand-new Blood project without bringing any of the repository's `examples/` along (`blood pkg add` fetches only the root `heme` library in `src/`):
+Requires **Blood 0.0.28+**. Add Heme to a brand-new Blood project without bringing any of the repository's `examples/` along (`blood pkg add` fetches only the root `heme` library in `src/`):
 
 ```sh
 blood new my_api
@@ -47,10 +47,10 @@ Package {
     version: "0.1.0"
     entry: "my_api.main"
     grants: [
-        Grant { via: ["heme", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["heme", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["heme", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["heme", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["heme", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["heme", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["heme", "http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["heme", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
 ```
@@ -178,7 +178,7 @@ Then open:
   <img src="preview/streaming-app.png" alt="Heme Streaming, Multipart Upload & Session Demo" width="98%">
 </p>
 
-> **Pre-alpha notice:** Blood `0.0.26` (`std.crypto` and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
+> **Pre-alpha notice:** Blood `0.0.28` (`std.crypto`, `pkg/crypto`, and `pkg/jwt`) is pre-alpha and unaudited; use `examples/auth` for learning, prototyping, and framework testing rather than un-audited production deployments.
 
 ## Check, Lint, Test & Build
 

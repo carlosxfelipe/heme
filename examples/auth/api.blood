@@ -59,7 +59,7 @@ priv fn is_admin_path(path: [u8]) -> bool {
 }
 
 priv fn authenticate_bearer(token: str) -> UserRecord
-    needs { AuthRuntime, AuthStore, std.sys.Clock } fails { http.Answered } {
+    needs { AuthRuntime, AuthStore, std.sys.Clock, crypto.Crypto } fails { http.Answered } {
     let claims = try { parse_access_token(AuthRuntime.jwt_cfg(), token)? } catch {
         _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired access token.")?,
     }
@@ -149,7 +149,7 @@ pub layer AuthSessionContextApp: http.App needs { http.App, CurrentAuthUser } {
 
 /// Enforces Bearer JWT authentication on protected routes, populates `heme.CurrentPrincipal` +
 /// [[CurrentAuthUser]], and checks staff/superuser access on `/admin/*`.
-pub layer JwtAuthGuard: heme.AuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock, CurrentAuthUser } {
+pub layer JwtAuthGuard: heme.AuthGuard needs { AuthRuntime, AuthStore, std.sys.Clock, CurrentAuthUser, crypto.Crypto } {
     fn check_request(req: http.Request) -> heme.AuthCheckResult {
         CurrentAuthUser.set(.None)
         if req.match_status != 200u16 || req.method() is .Options {
@@ -211,7 +211,7 @@ priv fn authenticate_credentials(email_raw: str, password: str) -> UserRecord
 }
 
 priv fn issue_and_persist_tokens(user: UserRecord) -> TokenPair
-    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random } fails { http.Answered } {
+    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random, crypto.Crypto } fails { http.Answered } {
     let pair = try { issue_token_pair(AuthRuntime.jwt_cfg(), user.id, user.email)? } catch {
         _ => fail_api<TokenPair>(500u16, "INTERNAL_ERROR", "Failed to issue JWT tokens.")?,
     }
@@ -223,7 +223,7 @@ priv fn issue_and_persist_tokens(user: UserRecord) -> TokenPair
 }
 
 priv fn rotate_refresh_token(refresh_token: str) -> TokenPairOut
-    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random } fails { http.Answered } {
+    needs { AuthRuntime, AuthStore, std.sys.Clock, std.sys.Random, crypto.Crypto } fails { http.Answered } {
     let claims = try { parse_refresh_token(AuthRuntime.jwt_cfg(), refresh_token)? } catch {
         _ => fail_api<AuthClaims>(401u16, "INVALID_TOKEN", "Invalid or expired refresh token.")?,
     }
@@ -421,7 +421,7 @@ pub service AuthApi {
     fn admin_delete_user(user_id: str) -> () fails { http.Answered }
 }
 
-pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.sys.Clock, std.sys.Random, heme.CurrentPrincipal, CurrentAuthUser } {
+pub layer AuthApiLive: AuthApi needs { AuthRuntime, AuthStore, AuthMailer, std.sys.Clock, std.sys.Random, heme.CurrentPrincipal, CurrentAuthUser, crypto.Crypto } {
     fn health() -> HealthOut { HealthOut { status: "ok" } }
 
     fn ping() -> PingOut { PingOut { ping: "pong" } }

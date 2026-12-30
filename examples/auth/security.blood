@@ -273,7 +273,7 @@ pub struct JwtConfig {
 }
 
 pub fn issue_token_pair(config: JwtConfig, user_id: str, email: str) -> TokenPair
-    needs { std.sys.Clock, std.sys.Random } fails { SecurityError } {
+    needs { std.sys.Clock, std.sys.Random, crypto.Crypto } fails { SecurityError } {
     let sk = try {
         jwt.SigningKey.hs256(std.bytes.of_str(config.secret))?
     } catch {
@@ -326,7 +326,7 @@ pub fn issue_token_pair(config: JwtConfig, user_id: str, email: str) -> TokenPai
 }
 
 pub fn verify_any_token(config: JwtConfig, token: str) -> AuthClaims
-    needs { std.sys.Clock } fails { SecurityError } {
+    needs { std.sys.Clock, crypto.Crypto } fails { SecurityError } {
     let vk = try {
         jwt.VerifyingKey.hs256(std.bytes.of_str(config.secret))?
     } catch {
@@ -351,7 +351,7 @@ pub fn verify_any_token(config: JwtConfig, token: str) -> AuthClaims
 }
 
 pub fn parse_access_token(config: JwtConfig, token: str) -> AuthClaims
-    needs { std.sys.Clock } fails { SecurityError } {
+    needs { std.sys.Clock, crypto.Crypto } fails { SecurityError } {
     let claims = verify_any_token(config, token)?
     if claims.token_type != "access" || claims.user_id.is_empty() {
         fail SecurityError.InvalidToken
@@ -360,7 +360,7 @@ pub fn parse_access_token(config: JwtConfig, token: str) -> AuthClaims
 }
 
 pub fn parse_refresh_token(config: JwtConfig, token: str) -> AuthClaims
-    needs { std.sys.Clock } fails { SecurityError } {
+    needs { std.sys.Clock, crypto.Crypto } fails { SecurityError } {
     let claims = verify_any_token(config, token)?
     if claims.token_type != "refresh" || claims.jti.is_empty() || claims.user_id.is_empty() {
         fail SecurityError.InvalidToken

@@ -62,6 +62,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, bsqlite.Error, StoreE
         }
 
         provide {
+            crypto.Unaudited,
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
             ConsoleMailer,

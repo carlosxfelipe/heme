@@ -84,7 +84,7 @@ test "Password policy, Argon2id roundtrip, Django pbkdf2_sha256 legacy check, an
 }
 
 test "JWT HS256 signing, verification, token_type isolation, and OTP format" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, crypto.Unaudited } {
         let cfg = JwtConfig { secret: "unit-test-secret-with-at-least-32-bytes" }
         let pair = issue_token_pair(cfg, "user-123", "alice@example.com")?
 
@@ -126,6 +126,7 @@ test "Health, Ping, OpenAPI 3.1 bearerAuth spec, Scalar UI, and security/request
         let inbox_layer = inbox.share()
 
         provide {
+            crypto.Unaudited,
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
             MemoryMailer(move inbox_layer),
@@ -193,6 +194,7 @@ test "Auth register, login, me PATCH birth_date semantics, refresh rotation, log
         let inbox_layer = inbox.share()
 
         provide {
+            crypto.Unaudited,
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
             MemoryMailer(move inbox_layer),
@@ -382,6 +384,7 @@ test "Admin RBAC, list/filter, self-modification guard, session revocation, and 
         let inbox_layer = inbox.share()
 
         provide {
+            crypto.Unaudited,
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
             MemoryMailer(move inbox_layer),
@@ -578,6 +581,7 @@ test "Admin panel static assets, root redirect, and admin user activity endpoint
 
         provide {
             std.sys.MemFs(),
+            crypto.Unaudited,
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
             MemoryMailer(move inbox_layer),
@@ -673,6 +677,7 @@ test "Auth contract stability, expired JWTs, OTP lockout, staff RBAC guard, and 
         let inbox_layer = inbox.share()
 
         provide {
+            crypto.Unaudited,
             AuthRuntimeLive(jwt_cfg, pw_cfg, dummy),
             SqliteAuthStore(move db),
             MemoryMailer(move inbox_layer),
