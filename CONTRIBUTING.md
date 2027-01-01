@@ -2,7 +2,7 @@
 
 Thank you for your interest in **Heme**!
 
-Heme is currently in an **early-alpha stabilization phase** built on pre-alpha Blood (`0.0.28`). Before expanding the framework further, every existing module, middleware, and example needs to be thoroughly battle-tested.
+Heme is currently in an **early-alpha stabilization phase** built on pre-alpha Blood (`0.0.30`). Before expanding the framework further, every existing module, middleware, and example needs to be thoroughly battle-tested.
 
 ## Scope Policy (Fixes Only — Feature Freeze)
 

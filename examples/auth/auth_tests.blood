@@ -100,6 +100,14 @@ test "JWT HS256 signing, verification, token_type isolation, and OTP format" {
         assert refresh.token_type == "refresh"
         assert !refresh.jti.is_empty()
 
+        // A valid signature must not authorize a token intended for another API.
+        let key = jwt.SigningKey.hs256(std.bytes.of_str(cfg.secret))?
+        let json = std.json.encode(access)
+        let payload = json[..(json.len() - 1u64)].clone()
+        payload.push(",\"aud\":\"another-api\"}")
+        let foreign = jwt.sign_raw_payload(jwt.Header.new(.HS256), std.bytes.of_str(payload), key)?
+        assert (try parse_access_token(cfg, foreign)) is .Err(SecurityError.InvalidToken)
+
         let wrong_cfg = JwtConfig { secret: "another-secret-with-at-least-32-bytes" }
         assert (try parse_access_token(wrong_cfg, pair.access)) is .Err(SecurityError.InvalidToken)
 

@@ -341,6 +341,7 @@ pub fn verify_any_token(config: JwtConfig, token: str) -> AuthClaims
         require_sub: true,
         require_jti: true,
         issuer: .Some(config.issuer.clone()),
+        audience: .Absent,
     }
     let verified = try {
         jwt.verify_typed<AuthClaims>(token, vk, policy)?

@@ -651,7 +651,7 @@ priv fn dv_refuse(field: str, move reason: str) -> std.meta.Refused {
 
 @derive(Copy, Eq)
 priv enum OptionalWrap {
-    None,
+    Plain,
     Opt,
     Patch,
 }
@@ -665,10 +665,10 @@ priv fn dv_unwrap_optional(s: std.meta.Schema, ty: std.meta.Ty) -> (OptionalWrap
             } else if (info.path == "std.FieldPatch" || info.name == "FieldPatch") && args.len() == 1u64 {
                 (.Patch, args[0u64], def)
             } else {
-                (.None, ty, def)
+                (.Plain, ty, def)
             }
         },
-        _ => (.None, ty, std.meta.Def { id: 0u64 }),
+        _ => (.Plain, ty, std.meta.Def { id: 0u64 }),
     }
 }
 
@@ -819,7 +819,7 @@ pub fn heme.internal.build_validate_impl_fns(
         }
 
         let (wrap, raw_inner_ty, wrapper_def) = dv_unwrap_optional(s, f.ty)
-        let inner_refined_opt: Option<std.meta.Refined> = if !(wrap is .None) {
+        let inner_refined_opt: Option<std.meta.Refined> = if !(wrap is .Plain) {
             dv_lookup_refined(s, raw_inner_ty)
         } else {
             .None
@@ -834,7 +834,7 @@ pub fn heme.internal.build_validate_impl_fns(
         let is_opt = wrap is .Opt
         let is_patch = wrap is .Patch
         let inner_ty = match f.refined {
-            .Some(ref_info) if wrap is .None => ref_info.base,
+            .Some(ref_info) if wrap is .Plain => ref_info.base,
             _ => match inner_refined_opt {
                 .Some(ref_info) => ref_info.base,
                 _ => raw_inner_ty,
@@ -850,7 +850,7 @@ pub fn heme.internal.build_validate_impl_fns(
         let fname_e = std.meta.str_lit(mut b, f.name)
         let msg_e = std.meta.str_lit(mut b, custom_msg)
 
-        if f.refined is .Some(ref_info) && (wrap is .None) {
+        if f.refined is .Some(ref_info) && (wrap is .Plain) {
             let holds_ok = std.meta.fn_call(mut b, ref_info.holds, [std.meta.read_arg(fld_e)])
             stmts.push(std.meta.fn_call(
                 mut b,
@@ -919,7 +919,7 @@ pub fn heme.internal.build_validate_impl_fns(
         }
 
         if has_nested {
-            if !(wrap is .None) || dv_is_vec(s, inner_ty) {
+            if !(wrap is .Plain) || dv_is_vec(s, inner_ty) {
                 fail dv_refuse(f.name, "`nested: true` currently supports direct struct fields (not `Option`, `FieldPatch`, or `Vec`)")
             }
             let child_pfx = std.meta.fn_call(
@@ -939,7 +939,7 @@ pub fn heme.internal.build_validate_impl_fns(
 
         if dv_is_str(s, inner_ty) {
             let callee = match wrap {
-                .None => fn_val_str,
+                .Plain => fn_val_str,
                 .Opt => fn_val_opt_str,
                 .Patch => fn_val_patch_str,
             }
@@ -974,7 +974,7 @@ pub fn heme.internal.build_validate_impl_fns(
             continue
         }
 
-        if (wrap is .None) && dv_is_vec(s, inner_ty) {
+        if (wrap is .Plain) && dv_is_vec(s, inner_ty) {
             let len_call = std.meta.fn_call(mut b, fn_vec_len, [std.meta.read_arg(fld_e)])
             stmts.push(std.meta.fn_call(
                 mut b,
@@ -996,7 +996,7 @@ pub fn heme.internal.build_validate_impl_fns(
 
         match std.meta.ty_node(s, inner_ty) {
             std.meta.TyNode.Bool => {
-                if wrap is .None {
+                if wrap is .Plain {
                     fail dv_refuse(f.name, "validation rules on `bool` are only supported on `Option<bool>` or `std.FieldPatch<bool>` (with `required: true`)")
                 }
                 let bool_callee = if is_patch { fn_val_patch_bool } else { fn_val_opt_bool }
@@ -1029,7 +1029,7 @@ pub fn heme.internal.build_validate_impl_fns(
                     .U64 | .I64 => {
                         let is_signed = kind is .I64
                         let callee = match wrap {
-                            .None => if is_signed { fn_val_i64 } else { fn_val_u64 },
+                            .Plain => if is_signed { fn_val_i64 } else { fn_val_u64 },
                             .Opt => if is_signed { fn_val_opt_i64 } else { fn_val_opt_u64 },
                             .Patch => if is_signed { fn_val_patch_i64 } else { fn_val_patch_u64 },
                         }
@@ -1047,7 +1047,7 @@ pub fn heme.internal.build_validate_impl_fns(
                         ))
                     },
                     .U8 | .U16 | .U32 => {
-                        if !(wrap is .None) {
+                        if !(wrap is .Plain) {
                             fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>`, `Option<i64>`, `std.FieldPatch<u64>`, and `std.FieldPatch<i64>`")
                         }
                         let cast_fn = match kind {
@@ -1070,7 +1070,7 @@ pub fn heme.internal.build_validate_impl_fns(
                         ))
                     },
                     .I8 | .I16 | .I32 => {
-                        if !(wrap is .None) {
+                        if !(wrap is .Plain) {
                             fail dv_refuse(f.name, "optional integer validation currently supports `Option<u64>`, `Option<i64>`, `std.FieldPatch<u64>`, and `std.FieldPatch<i64>`")
                         }
                         let cast_fn = match kind {

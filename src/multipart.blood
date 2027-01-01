@@ -47,22 +47,18 @@ priv fn fail_multipart<T>(field: str, msg: str) -> T fails { http.Answered } {
 priv fn unquote_param(raw: str) -> str {
     if raw.len() >= 2u64 && raw.starts_with("\"") && raw.ends_with("\"") {
         let inner = raw[1u64..(raw.len() - 1u64)]
-        let out = ""
+        let out = std.bytes.Bytes.with_capacity(inner.len())
         let escaped = false
         for i in 0u64..inner.len() {
             let b = inner.byte(i)
-            if escaped {
-                let s: [u8; 1] = [b]
-                out.push(std.text.from_utf8_lossy(s))
-                escaped = false
-            } else if b == '\\' {
+            if !escaped && b == '\\' {
                 escaped = true
             } else {
-                let s: [u8; 1] = [b]
-                out.push(std.text.from_utf8_lossy(s))
+                out.push_byte(b)
+                escaped = false
             }
         }
-        out
+        out.into_str_lossy()
     } else {
         raw.clone()
     }
@@ -305,12 +301,8 @@ pub fn Multipart.from_request(req: http.Request) -> Multipart fails { http.Answe
 
 /// Returns the text body of the first non-file form field named `name`.
 pub fn Multipart.field(m: Multipart, name: str) -> Option<str> {
-    for part in m.parts {
-        if part.name == name && part.filename.is_none() {
-            return .Some(part.text())
-        }
-    }
-    .None
+    let found = m.parts.view_of().find { part => part.name == name && part.filename.is_none() }
+    found.map { move part => part.text() }
 }
 
 /// Returns a required non-file field named `name`, failing with HTTP `422` when missing.
@@ -323,12 +315,8 @@ pub fn Multipart.require_field(m: Multipart, name: str) -> str fails { http.Answ
 
 /// Returns the first uploaded file part named `name`.
 pub fn Multipart.file(m: Multipart, name: str) -> Option<MultipartPart> {
-    for part in m.parts {
-        if part.name == name && part.filename.is_some() {
-            return .Some(part.clone())
-        }
-    }
-    .None
+    let found = m.parts.view_of().find { part => part.name == name && part.filename.is_some() }
+    found.map { move part => part.to_owned() }
 }
 
 /// Returns all uploaded file parts named `name`.

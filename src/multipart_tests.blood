@@ -93,6 +93,19 @@ test "Multipart returns 422 ValidationError on malformed input and integrates vi
     }
 }
 
+test "Multipart preserves UTF-8 and escaped quotes in field names and filenames" {
+    let body = "--b\r\nContent-Disposition: form-data; name=\"anexos📄\"; filename=\"ação; \\\"final\\\".txt\"\r\n\r\nOK\r\n--b--\r\n"
+    let parsed = Multipart.parse("multipart/form-data; boundary=b", std.bytes.of_str(body))?
+    assert parsed.field("anexos📄") is .None
+    assert parsed.file("missing") is .None
+    let file = parsed.file("anexos📄")
+    assert file is .Some(_)
+    if file is .Some(part) {
+        assert part.filename == .Some("ação; \"final\".txt")
+        assert part.text_strict()? == "OK"
+    }
+}
+
 test "Multipart enforces strict boundary lines, quoted semicolon filenames, and exact media type" {
     let body = "--bnd\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"a;b.txt\"\r\nContent-Type: text/plain\r\n\r\ninline--bndsuffix\r\n--bnd--\r\n"
     let parsed = Multipart.parse("multipart/form-data; boundary=bnd", std.bytes.of_str(body))?
