@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="still" viewBox="-10 -10 598 178" role="img" aria-label="Heme">
+  <defs>
+    <linearGradient id="pulse" x1="0" y1="1" x2="0" y2="0">
+      <stop offset=".35" stop-color="#C4122F"/>
+      <stop offset="1" stop-color="#FF495B"/>
+    </linearGradient>
+  </defs>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      svg:not(:target) #beat { animation: heartbeat 2.4s linear infinite }
+    }
+    @keyframes heartbeat {
+      0%, 12% { stroke-dashoffset: 50 }
+      60%, 100% { stroke-dashoffset: -400 }
+    }
+  </style>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M13 84H43L75 14 97 144 130 70 141 84H165" stroke="url(#pulse)" stroke-width="26"/>
+    <path id="beat" d="M13 84H43L75 14 97 144 130 70 141 84H165" stroke="white" stroke-opacity=".8" stroke-width="7" stroke-dasharray="32 480" stroke-dashoffset="50"/>
+  </g>
+  <g transform="translate(215 29) skewX(-9)" fill="#16090C" fill-rule="evenodd">
+    <path d="M0 0H26V38H59V0H85V100H59V61H26V100H0Z"/>
+    <path d="M98 0H167V22H124V39H163V60H124V78H167V100H98Z"/>
+    <path d="M179 0H207L230 42L253 0H281V100H255V44L234 81H226L205 44V100H179Z"/>
+    <path d="M294 0H363V22H320V39H359V60H320V78H363V100H294Z"/>
+  </g>
+</svg>

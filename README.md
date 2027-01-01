@@ -1,8 +1,11 @@
-<div align="center">
-	<img src="logo.svg" width="90px" alt="Heme">
-</div>
-
-<h1 align="center">Heme</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/logo-heme-dark.svg#still">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/logo-heme-light.svg#still">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-heme-dark.svg">
+    <img src="assets/logo-heme-light.svg" width="290" alt="Heme">
+  </picture>
+</h1>
 
 <div align="center">
 
@@ -13,6 +16,8 @@
 [![Early alpha](https://img.shields.io/badge/status-early_alpha-C4122F?style=flat&labelColor=16090C)](#license)
 
 </div>
+
+> **⚠️ THIS PROJECT IS CURRENTLY UNDER DEVELOPMENT.**
 
 FastAPI-inspired HTTP API framework in **[Blood](https://blood-lang.org)** (`v0.0.30`), featuring:
 

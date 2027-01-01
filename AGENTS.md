@@ -27,6 +27,7 @@ This is the Heme workspace: a FastAPI-inspired HTTP API framework in [Blood](htt
 | `src/*_tests.blood` | Unit, loopback, multipart, session, SSE/chunk, `pkg/verify` property & stateful conformance/liveness/mutation, and Blood VM `@tag("fuzz")` tests |
 | `packages/static/` | Standalone `heme_static` workspace member (`StaticFilesApp`, `serve_file`, traversal jail, ETag/304, Range/206/416, `MemFs` tests) |
 | `packages/live/` | Standalone `heme_live` workspace member (`SessionIdGenRandom`, `SystemRateLimitClock` backed by `std.sys.Random`/`std.sys.Clock`) |
+| `assets/` | Original blood drop and theme-aware README wordmarks with reduced-motion support |
 | `scripts/verify.sh` | Full verification gate (`check`, `lint`, `test`, `--release --guard`, `--asan`, `--engine vm --tag fuzz`) |
 | `CONTRIBUTING.md` | Contribution policy (fixes-only feature freeze, simplification/removals, PR checklist) |
 | `examples/todos/` | Standalone `heme_todos` workspace member (`TodosApi`, `public/` `/app` UI, `main.blood`, tests) |
